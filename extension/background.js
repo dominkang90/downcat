@@ -129,7 +129,8 @@ function wakeApp() {
   })().finally(() => { waking = null; }));
 }
 
-// 브리지에 POST. 앱이 꺼져 있고 wake가 참이면 앱을 켠 뒤 창이 준비될 때까지(503) 다시 보낸다. 끝내 못 닿으면 null.
+// 브리지에 POST. wake가 참이면 꺼진 앱을 켜고, 창이 준비될 때까지(503) 다시 보낸다. 끝내 못 닿으면 null.
+// 503은 앱을 누가 켰든 다시 보낸다(사용자가 방금 손으로 켠 직후에도 창은 아직 뜨는 중이다).
 async function bridgePost(path, token, body, wake) {
   const post = () => fetch(BRIDGE + path, {
     method: 'POST',
@@ -137,11 +138,10 @@ async function bridgePost(path, token, body, wake) {
     body,
   }).catch(() => null);
   let res = await post();
-  if (res || !wake || !(await wakeApp())) return res;
-  for (let i = 0; i < 20; i++) {
+  if (!wake || (!res && !(await wakeApp()))) return res;
+  for (let i = 0; i < 20 && (!res || res.status === 503); i++) {
+    if (i) await sleep(500);
     res = await post();
-    if (res && res.status !== 503) break;
-    await sleep(500);
   }
   return res;
 }
