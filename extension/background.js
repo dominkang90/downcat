@@ -68,8 +68,9 @@ chrome.tabs.onRemoved.addListener((tabId) => streamsByTab.delete(tabId));
 // 팝업의 "이 페이지 보내기"·"리소스 수집기"가 배경과 대화한다(토큰·쿠키·referer 로직 재사용).
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
-  if (msg.type === 'send' && msg.url) { sendToDowncat(msg.url, msg.mode || 'auto', msg.tab, msg.format).then(sendResponse); return true; } // async 응답
+  if (msg.type === 'send' && msg.url) { sendToDowncat(msg.url, msg.mode || 'auto', msg.tab || sender.tab, msg.format).then(sendResponse); return true; } // async 응답
   if (msg.type === 'probe' && msg.url) { probeViaBridge(msg.url, sender.tab).then(sendResponse); return true; } // 포맷 목록 조회
+  if (msg.type === 'appOn') { fetch(`${BRIDGE}/ping`).then((r) => r.ok, () => false).then(sendResponse); return true; } // 페이지 버튼 글자용
   if (msg.type === 'getStreams') {
     // 팝업은 tabId를 주고, content script는 안 주니 보낸 탭(sender)으로 대체
     const tabId = (msg.tabId != null) ? msg.tabId : (sender.tab && sender.tab.id);
@@ -107,23 +108,58 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
   suggest({ filename: folder + '/' + item.filename, conflictAction: 'uniquify' });
 });
 
-// 영상 포맷 목록을 받냥이 앱(yt-dlp)에 물어본다. 앱이 있어야 함(확장 혼자선 못 캠).
+// 꺼진 받냥이를 downcat:// 주소로 켜고(main.js가 등록) 브리지가 대답할 때까지 기다린다. 켜졌으면 true.
+// 여러 건이 한꺼번에 와도 한 번만 켠다.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let waking = null;
+function wakeApp() {
+  return waking || (waking = (async () => {
+    try {
+      // 지금 보고 있는 탭에서만 연다. 그래야 보던 페이지가 그대로 남는다.
+      // 뒤에 가려진 탭에서 열면 브라우저가 앱을 못 띄우고 그 탭을 빈 화면으로 바꿔 버린다(시험용 크로미움에서 확인).
+      const [active] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+      if (!active) return false;
+      await chrome.tabs.update(active.id, { url: 'downcat://open' });
+      for (let i = 0; i < 30; i++) {
+        await sleep(1000);
+        try { if ((await fetch(`${BRIDGE}/ping`)).ok) return true; } catch { /* 아직 안 켜짐 */ }
+      }
+    } catch { /* 못 켬 */ }
+    return false;
+  })().finally(() => { waking = null; }));
+}
+
+// 브리지에 POST. 앱이 꺼져 있고 wake가 참이면 앱을 켠 뒤 창이 준비될 때까지(503) 다시 보낸다. 끝내 못 닿으면 null.
+async function bridgePost(path, token, body, wake) {
+  const post = () => fetch(BRIDGE + path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Downcat-Token': token },
+    body,
+  }).catch(() => null);
+  let res = await post();
+  if (res || !wake || !(await wakeApp())) return res;
+  for (let i = 0; i < 20; i++) {
+    res = await post();
+    if (res && res.status !== 503) break;
+    await sleep(500);
+  }
+  return res;
+}
+
+// 영상 포맷 목록을 받냥이 앱(yt-dlp)에 물어본다. 앱이 꺼져 있으면 켜서 묻는다(확장 혼자선 못 캠).
 async function probeViaBridge(url, tab) {
   const token = await getToken();
   if (!token) return { ok: false, error: '받냥이와 연결 안 됨 — 확장 옵션에서 [연결하기]' };
   const referer = tab && tab.url && /^https?:/i.test(tab.url) ? tab.url : undefined;
   try {
     // 쿠키는 안 보낸다 — 유튜브는 로그인 쿠키가 있으면 인증 클라이언트로 붙어 "포맷 없음"이 난다.
-    const res = await fetch(`${BRIDGE}/formats`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'X-Downcat-Token': token },
-      body: JSON.stringify({ url, referer, userAgent: navigator.userAgent }),
-    });
+    const res = await bridgePost('/formats', token, JSON.stringify({ url, referer, userAgent: navigator.userAgent }), true);
+    if (!res) return { ok: false, error: '받냥이를 못 켰어요 — 직접 실행해 주세요' };
     if (res.status === 403) return { ok: false, error: '토큰 불일치 — 확장 옵션에서 [연결하기]' };
     if (res.status === 503) return { ok: false, error: '받냥이 창을 켜주세요' };
     if (!res.ok) return { ok: false, error: '조회 실패(' + res.status + ')' };
     return await res.json();
-  } catch { return { ok: false, error: '받냥이 앱이 꺼져 있어요 (화질 조회는 앱 필요)' }; }
+  } catch { return { ok: false, error: '화질 조회 실패' }; }
 }
 
 // 받는다. 1순위 받냥이 앱(가속·정리·동영상), 앱이 없으면 직링은 브라우저로 폴백.
@@ -139,16 +175,11 @@ async function sendToDowncat(url, mode, tab, format) {
     if (!ytPath) { try { cookies = await chrome.cookies.getAll({ url }); } catch { /* 쿠키 못 읽어도 진행 */ } }
     const referer = tab && tab.url && /^https?:/i.test(tab.url) ? tab.url : undefined;
     const body = JSON.stringify({ url, mode, referer, userAgent: navigator.userAgent, cookies, format });
-    try {
-      const res = await fetch(`${BRIDGE}/add`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Downcat-Token': token },
-        body,
-      });
-      if (res.ok) { flash('받냥이에 보냈어요 ✅', '✓'); return { ok: true, via: 'app' }; }
-      if (res.status === 403) { flash('연결이 끊겼어요 — 옵션에서 [연결하기]'); return { ok: false, error: '토큰 불일치 — 확장 옵션에서 [연결하기]를 다시 눌러 주세요' }; }
-      // 503(창 준비 안 됨) 등은 아래 브라우저 폴백으로
-    } catch { /* 앱 꺼짐 → 폴백 */ }
+    // 브라우저가 혼자 못 받는 것(유튜브 등 스트리밍·페이지)만 꺼진 앱을 켜서 보낸다. 직링 파일은 앱을 깨우지 않고 아래 폴백으로.
+    const res = await bridgePost('/add', token, body, !browserDownloadable(url, mode));
+    if (res && res.ok) { flash('받냥이에 보냈어요 ✅', '✓'); return { ok: true, via: 'app' }; }
+    if (res && res.status === 403) { flash('연결이 끊겼어요 — 옵션에서 [연결하기]'); return { ok: false, error: '토큰 불일치 — 확장 옵션에서 [연결하기]를 다시 눌러 주세요' }; }
+    // 앱 꺼짐·503(창 준비 안 됨) 등은 아래 브라우저 폴백으로
   }
   // 2) 앱이 없으면: 직링 파일은 브라우저 내장 다운로더로 단독 처리(쿠키는 브라우저가 자동 첨부)
   if (browserDownloadable(url, mode)) {
@@ -163,9 +194,10 @@ async function sendToDowncat(url, mode, tab, format) {
       return { ok: false, error: '다운로드 실패: ' + (e && e.message || e) };
     }
   }
-  // 3) 동영상/스트림/갤러리는 앱이 꼭 필요
-  flash('동영상·갤러리는 받냥이 앱이 필요해요');
-  return { ok: false, error: '동영상·갤러리는 받냥이 앱을 켜주세요 (직링 파일은 앱 없이도 받음)' };
+  // 3) 동영상/스트림/갤러리는 앱이 꼭 필요 — 여기까지 왔으면 앱을 못 켰거나 아직 연결 전이다
+  const why = token ? '받냥이를 못 켰어요 — 직접 실행해 주세요' : '받냥이와 연결 안 됨 — 확장 옵션에서 [연결하기]';
+  flash(why);
+  return { ok: false, error: why };
 }
 
 // ponytail: notifications 권한 대신 툴바 배지+툴팁으로 가볍게 알린다(4초 뒤 지움).

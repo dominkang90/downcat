@@ -139,6 +139,9 @@ function createWindow() {
 
 app.whenReady().then(() => {
   log('준비됨');
+  // 확장이 꺼진 받냥이를 downcat:// 주소로 켤 수 있게 등록한다. 주소 내용은 읽지 않는다(켜는 용도뿐).
+  if (process.defaultApp) app.setAsDefaultProtocolClient('downcat', process.execPath, [path.resolve(process.argv[1])]);
+  else app.setAsDefaultProtocolClient('downcat');
   createWindow();
   startClipboardWatch();
   tools.start().catch((e) => console.error('[tools]', e)); // 없는 도구 설치 + 하루 한 번 업데이트 확인
@@ -147,7 +150,7 @@ app.whenReady().then(() => {
     token: settings.bridgeToken,
     extVersion: (() => { try { return require('./extension/manifest.json').version; } catch { return undefined; } })(), // 확장이 낡았는지 팝업이 알 수 있게
     onJob: (job) => {
-      if (!mainWin || mainWin.isDestroyed()) return false; // 창 없으면 503
+      if (!mainWin || mainWin.isDestroyed() || mainWin.webContents.isLoading()) return false; // 창이 없거나 아직 뜨는 중이면 503(확장이 다시 보낸다)
       mainWin.webContents.send('bridge-job', job);
       return true;
     },
