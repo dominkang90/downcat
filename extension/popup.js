@@ -34,20 +34,14 @@ function modeFor(item) {
   applyMode();
 })();
 
-// 앱이 꺼져 있으면: 버튼 글자를 바꾸고, 확장 혼자 못 받는 항목은 흐리게 하고 고르지 못하게 한다.
+// 앱이 꺼져 있으면: 버튼 글자를 바꾸고, 확장 혼자 못 받는 항목에는 "받냥이를 켜서 받아요"를 붙인다.
 function applyMode() {
   const off = appOn === false;
-  $('send').textContent = off ? '선택한 것 브라우저로 받기' : '선택한 것 받냥이로 보내기';
-  $('page').disabled = off;
-  $('page').title = off ? '페이지 통째 받기는 받냥이 앱이 필요해요' : '';
+  $('send').textContent = off ? '선택한 것 받기' : '선택한 것 받냥이로 보내기';
   $('offhint').hidden = !off;
   for (const row of document.querySelectorAll('#list .item')) {
-    const can = !off || browserDownloadable(row._item.url, modeFor(row._item));
-    const box = row.querySelector('input');
-    row.classList.toggle('off', !can);
-    box.disabled = !can;
-    if (!can) box.checked = false;
-    row.querySelector('.n').textContent = can ? '' : '받냥이 앱이 필요해요';
+    const wake = off && !browserDownloadable(row._item.url, modeFor(row._item));
+    row.querySelector('.n').textContent = wake ? '받냥이를 켜서 받아요' : '';
   }
   updateSendState();
 }

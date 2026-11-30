@@ -17,14 +17,36 @@ function ensureButton() {
     background: 'rgba(43,155,163,.95)', color: '#fff', border: 'none', borderRadius: '6px',
     padding: '5px 9px', font: '600 12px system-ui,sans-serif', boxShadow: '0 2px 8px rgba(0,0,0,.45)' }, '⬇ 받냥이');
   btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePanel(); });
+  btn.addEventListener('mouseenter', checkApp);
   document.documentElement.appendChild(btn);
+}
+
+// 받냥이가 꺼져 있으면 누르기 전에 알 수 있게 버튼 글자를 바꾼다. 버튼이 나타날 때와 마우스를 올릴 때만 확인한다.
+let appOff = false;
+async function checkApp() {
+  appOff = (await chrome.runtime.sendMessage({ type: 'appOn' }).catch(() => true)) === false;
+  btn.textContent = appOff ? '⬇ 받냥이 켜서 받기' : '⬇ 받냥이';
+  reposition(); // 글자 길이가 바뀌었으니 자리를 다시 잡는다
+}
+
+// 영상이 실제로 보이는 자리. 영상이 조상 상자 밖에 놓여 통째로 가려져 있으면 그 조상의 자리를 돌려준다
+// (유튜브는 재생 전 영상을 플레이어 위쪽 밖에 두고, 플레이어 자리에는 미리보기 그림을 보여 준다).
+function shownRect(v) {
+  const r = v.getBoundingClientRect();
+  for (let p = v.parentElement; p; p = p.parentElement) {
+    if (getComputedStyle(p).overflow === 'visible') continue;
+    const c = p.getBoundingClientRect();
+    if (c.width < 200 || c.height < 120) continue; // 크기 없는 껍데기 상자는 실제로 가리지 않는다
+    if (Math.min(r.bottom, c.bottom) - Math.max(r.top, c.top) < 1 || Math.min(r.right, c.right) - Math.max(r.left, c.left) < 1) return c;
+  }
+  return r;
 }
 
 // 화면에 가장 크게 보이는 <video>를 고른다(작은 광고·썸네일 제외).
 function pickPrimary() {
   let best = null, area = 0;
   for (const v of document.querySelectorAll('video')) {
-    const r = v.getBoundingClientRect();
+    const r = shownRect(v);
     if (r.width < 200 || r.height < 120) continue;
     const vis = Math.max(0, Math.min(r.bottom, innerHeight) - Math.max(r.top, 0)) * Math.max(0, Math.min(r.right, innerWidth) - Math.max(r.left, 0));
     if (vis > area) { area = vis; best = v; }
@@ -37,10 +59,11 @@ function reposition() {
   const v = pickPrimary();
   if (!v) { btn.style.display = 'none'; if (panel) panel.style.display = 'none'; return; }
   activeVideo = v;
-  const r = v.getBoundingClientRect();
-  btn.style.left = Math.min(innerWidth - 96, r.right - 100) + 'px';   // 우측 상단
+  const r = shownRect(v);
+  if (btn.style.display === 'none') { btn.style.display = 'block'; checkApp(); }
+  const w = btn.offsetWidth;                                          // 글자 길이에 따라 달라진다
+  btn.style.left = Math.min(innerWidth - w - 6, r.right - w - 8) + 'px';   // 우측 상단
   btn.style.top = Math.max(6, r.top + 8) + 'px';
-  btn.style.display = 'block';
   if (panel && panel.style.display === 'block') positionPanel();
 }
 
@@ -58,7 +81,7 @@ function ensurePanel() {
   document.documentElement.appendChild(panel);
 }
 function positionPanel() {
-  const r = activeVideo.getBoundingClientRect();
+  const r = shownRect(activeVideo);
   panel.style.left = Math.min(innerWidth - 332, Math.max(8, r.right - 320)) + 'px';
   panel.style.top = Math.max(8, r.top + 40) + 'px';
 }
@@ -72,7 +95,7 @@ function togglePanel() {
 async function openPanel() {
   positionPanel();
   head.textContent = ''; tabsEl.textContent = ''; listEl.textContent = '';
-  head.append(el('div', { padding: '6px', color: '#9aa' }, '받을 수 있는 화질 불러오는 중…'));
+  head.append(el('div', { padding: '6px', color: '#9aa' }, appOff ? '받냥이를 켜는 중…' : '받을 수 있는 화질 불러오는 중…'));
   panel.style.display = 'block';
   const url = location.href;
   const res = await chrome.runtime.sendMessage({ type: 'probe', url }).catch(() => ({ ok: false, error: '확장 오류' }));

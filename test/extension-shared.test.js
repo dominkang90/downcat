@@ -41,3 +41,45 @@ test('/ping은 앱에 든 확장 버전을 알려 주고, 없으면 예전 응�
     finally { await new Promise((r) => server.close(r)); }
   }
 });
+
+// 배경 스크립트를 가짜 chrome·fetch로 돌린다. 앱은 꺼져 있다가 downcat:// 주소를 열면 켜진다.
+function loadBackground() {
+  const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
+  const ext = path.join(__dirname, '..', 'extension');
+  const ev = { addListener() {} };
+  const s = { on: false, opened: [], adds: 0, downloads: [] };
+  const open = async (_id, o) => { s.opened.push((o || _id).url); s.on = true; };
+  const ctx = vm.createContext({
+    setTimeout, URL, navigator: { userAgent: 'test' }, s,
+    importScripts: (f) => vm.runInContext(fs.readFileSync(path.join(ext, f), 'utf8'), ctx),
+    fetch: async (url) => {
+      if (String(url).includes('manifest.json')) return { json: async () => ({ version: '1' }) };
+      if (!s.on) throw new Error('꺼짐');
+      if (String(url).endsWith('/ping')) return { ok: true };
+      return ++s.adds === 1 ? { ok: false, status: 503 } : { ok: true, status: 200 }; // 처음엔 창이 아직 뜨는 중
+    },
+    chrome: {
+      runtime: { id: 'x', getURL: (f) => f, onInstalled: ev, onMessage: ev, reload() {} },
+      storage: { local: { get: async () => ({ token: 't', codeVersion: '1' }), set: async () => {} } },
+      webRequest: { onBeforeRequest: ev }, contextMenus: { onClicked: ev },
+      tabs: { onUpdated: ev, onRemoved: ev, update: open, query: async () => [{ id: 7 }] },
+      downloads: { onDeterminingFilename: ev, download: async (o) => { s.downloads.push(o.url); } },
+      cookies: { getAll: async () => [] },
+      action: { setBadgeText() {}, setBadgeBackgroundColor() {}, setTitle() {} },
+    },
+  });
+  vm.runInContext(fs.readFileSync(path.join(ext, 'background.js'), 'utf8'), ctx);
+  return ctx;
+}
+
+test('앱이 꺼져 있을 때: 유튜브는 받냥이를 켜서 보내고, 직접 파일은 앱을 깨우지 않고 브라우저로 받는다', async () => {
+  const ctx = loadBackground();
+  const file = await ctx.sendToDowncat('https://a.com/x.jpg', 'file', { id: 7, url: 'https://a.com/' });
+  assert.equal(file.via, 'browser');
+  assert.deepEqual(ctx.s.opened, []);
+  const yt = await ctx.sendToDowncat('https://www.youtube.com/watch?v=1', 'video', { id: 7, url: 'https://www.youtube.com/watch?v=1' });
+  assert.equal(yt.ok, true);
+  assert.equal(yt.via, 'app');
+  assert.deepEqual(ctx.s.opened, ['downcat://open']);
+  assert.equal(ctx.s.adds, 2); // 503 한 번 뒤 다시 보내 성공
+});
