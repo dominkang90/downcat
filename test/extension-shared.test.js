@@ -83,3 +83,39 @@ test('앱이 꺼져 있을 때: 유튜브는 받냥이를 켜서 보내고, 직�
   assert.deepEqual(ctx.s.opened, ['downcat://open']);
   assert.equal(ctx.s.adds, 2); // 503 한 번 뒤 다시 보내 성공
 });
+
+test('앱이 켜진 직후(창이 아직 뜨는 중, 503): 앱을 또 켜지 않고 다시 보내 성공한다', async () => {
+  const ctx = loadBackground();
+  ctx.s.on = true;
+  const yt = await ctx.sendToDowncat('https://www.youtube.com/watch?v=1', 'video', { id: 7, url: 'https://www.youtube.com/watch?v=1' });
+  assert.equal(yt.via, 'app');
+  assert.deepEqual(ctx.s.opened, []);
+  assert.equal(ctx.s.adds, 2);
+});
+
+// 페이지 스크립트(content.js)를 가짜 화면으로 돌린다. 상자는 [왼쪽, 위, 오른쪽, 아래]와 overflow로 흉내 낸다.
+test('버튼 자리: 영상이 바깥 상자에 통째로 가려졌을 때만 그 상자 자리를 쓴다', () => {
+  const vm = require('node:vm'), fs = require('node:fs'), path = require('node:path');
+  const fake = () => ({ style: {}, addEventListener() {}, append() {}, appendChild() {} });
+  const ctx = vm.createContext({
+    setInterval() {}, innerWidth: 1280, innerHeight: 900,
+    window: { addEventListener() {} },
+    document: { createElement: fake, documentElement: fake(), addEventListener() {}, querySelectorAll: () => [] },
+    chrome: { runtime: { sendMessage: async () => true } },
+    getComputedStyle: (e) => ({ overflow: e.overflow }),
+  });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', 'extension', 'content.js'), 'utf8'), ctx);
+  const box = ([left, top, right, bottom], overflow, parentElement = null) => ({
+    overflow, parentElement,
+    getBoundingClientRect: () => ({ left, top, right, bottom, width: right - left, height: bottom - top }),
+  });
+  const at = (v) => { const r = ctx.shownRect(v); return [r.left, r.top, r.right, r.bottom]; };
+
+  // 유튜브 재생 전: 영상은 플레이어 위쪽 밖에 있고, 플레이어(overflow: hidden)가 가린다 → 플레이어 자리
+  const player = box([24, 68, 870, 703], 'hidden', box([0, 0, 1280, 3000], 'visible'));
+  assert.deepEqual(at(box([24, -567, 871, 68], undefined, box([24, 68, 870, 68], 'visible', player))), [24, 68, 870, 703]);
+  // 재생 중: 영상이 플레이어 안에 있다 → 영상 자리 그대로
+  assert.deepEqual(at(box([24, 68, 871, 703], undefined, player)), [24, 68, 871, 703]);
+  // 크기 없는 껍데기 상자(overflow: hidden)는 가리는 상자로 치지 않는다 → 영상 자리 그대로
+  assert.deepEqual(at(box([24, 68, 871, 703], undefined, box([0, 0, 0, 0], 'hidden', player))), [24, 68, 871, 703]);
+});
