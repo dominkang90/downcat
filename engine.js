@@ -144,9 +144,11 @@ function pickTool(url, mode) {
   if (telegram.isTelegramUrl(url)) return 'telegram';
   if (mode === 'video') return 'ytdlp';
   if (mode === 'image') return 'gallerydl';
-  if (mode === 'file') return 'aria2';                 // 확장/사용자가 파일로 지정
+  // 맥에는 공식 aria2 파일이 없어 직접 파일 링크도 yt-dlp(일반 다운로드)로 받는다.
+  const fileTool = process.platform === 'darwin' ? 'ytdlp' : 'aria2';
+  if (mode === 'file') return fileTool;                // 확장/사용자가 파일로 지정
   return isImageHost(url) ? 'gallerydl'
-    : isDirectFileUrl(url) ? 'aria2'                   // 직링 파일은 가속
+    : isDirectFileUrl(url) ? fileTool                  // 직링 파일은 가속(Windows)
     : 'ytdlp';                                         // 나머지(영상 페이지·모르는 곳)
 }
 
@@ -236,7 +238,7 @@ function setThumbsDir(dir) { THUMBS_DIR = dir; }
 function extractThumb(video) {
   const ffDir = findFfmpeg();
   if (ffDir === null) return Promise.resolve(null); // ffmpeg 없으면 아이콘으로 표시
-  const ffmpeg = ffDir ? path.join(ffDir, 'ffmpeg.exe') : 'ffmpeg';
+  const ffmpeg = ffDir ? (binFile('ffmpeg') || path.join(ffDir, 'ffmpeg')) : 'ffmpeg'; // Windows: ffmpeg.exe, 맥: ffmpeg
   fs.mkdirSync(THUMBS_DIR, { recursive: true });
   // 전체 경로 해시를 붙여 다른 폴더의 같은 파일명끼리 안 겹치게
   const hash = require('crypto').createHash('md5').update(video).digest('hex').slice(0, 8);

@@ -12,7 +12,23 @@ const fmtSize = (b) => !b ? '' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e
 const siteOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const toFileUrl = (p) => encodeURI('file:///' + p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/&/g, '%26'); // #·&는 encodeURI가 안 바꿔서 직접
 const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
-const STATUS_TEXT = { downloading: '받는 중…', queued: '대기 중', done: '완료 ✓', partial: '일부 받음', fail: '실패', canceled: '취소됨' };
+const STATUS_TEXT = { downloading: '받는 중…', queued: '대기 중', done: '완료', partial: '일부 받음', fail: '실패', canceled: '취소됨' };
+
+// 선 아이콘(이모지 대신). 디자인 시스템: 1.6~1.8px 선, 둥근 끝.
+const ICON = {
+  x: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg>',
+  folder: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><path d="M2.8 5.5c0-.8.6-1.4 1.4-1.4h3.4l1.6 1.8h6.6c.8 0 1.4.6 1.4 1.4v7.3c0 .8-.6 1.4-1.4 1.4H4.2c-.8 0-1.4-.6-1.4-1.4z"/></svg>',
+  retry: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 10a5.5 5.5 0 1 1-1.7-4M15.5 3.5v3h-3"/></svg>',
+  trash: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h12M8 6V4.5h4V6M5.5 6l.7 9.6c.1.8.7 1.4 1.5 1.4h4.6c.8 0 1.4-.6 1.5-1.4L14.5 6"/></svg>',
+  key: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="12" r="3.3"/><path d="M9.4 9.6 16 3M13.5 5.5l2 2"/></svg>',
+  alert: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4M10 13.4v.1"/></svg>',
+  video: '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M7 5.5v9l7.5-4.5z"/></svg>',
+  image: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="m3.5 14 4-4 3 3 2-2 4 4"/></svg>',
+  text: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 5.5h10M5 9h10M5 12.5h6"/></svg>',
+};
+// 카드 제목: 받은 파일 이름(확장자 뺀)이 있으면 그걸, 없으면 주소를 보여 준다.
+const baseName = (p) => String(p || '').split(/[\\/]/).pop();
+const titleOf = (t) => (t.file ? baseName(t.file).replace(/\.[^.]+$/, '') : '') || String(t.url || '').replace(/^https?:\/\/(www\.)?/, '');
 
 // ── 설정 표시(쿠키) ──
 async function refreshOutDir() { /* 하단 상태용 여지 */ }
@@ -78,19 +94,39 @@ async function openPostText(filePath) {
 }
 function fileCountText(t) {
   if (t.textCount != null) return `미디어 ${t.mediaCount ?? Math.max(0, (t.count || 0) - t.textCount)} · 본문 ${t.textCount}`;
-  return t.count ? `🖼 ${t.count}p` : '';
+  return t.count ? `${t.count}개` : '';
 }
 
 // ── 갤러리 ──
+// 모음: 받은 파일을 담긴 폴더(채널·작성자) 이름으로 골라 볼 수 있다.
+let galleryAlbum = null;
+const albumOf = (p) => { const parts = String(p || '').split(/[\\/]/); return parts.length > 1 ? parts[parts.length - 2] : ''; };
+function buildAlbums(items) {
+  const bar = $('albums'); if (!bar) return;
+  bar.innerHTML = '';
+  const counts = {};
+  for (const it of items) { const a = albumOf(it.path); if (a) counts[a] = (counts[a] || 0) + 1; }
+  const names = Object.keys(counts).sort((a, b) => counts[b] - counts[a]).slice(0, 12);
+  if (names.length < 2) return; // 폴더가 하나뿐이면 고를 게 없다
+  for (const name of [null, ...names]) {
+    const b = document.createElement('button');
+    b.textContent = name == null ? '전체' : `${name} ${counts[name]}`;
+    b.className = galleryAlbum === name ? 'on' : '';
+    b.onclick = () => { galleryAlbum = name; renderGallery(); };
+    bar.appendChild(b);
+  }
+}
 async function renderGallery() {
-  const items = await window.api.listGallery();
+  const all = await window.api.listGallery();
+  buildAlbums(all);
+  const items = galleryAlbum == null ? all : all.filter(it => albumOf(it.path) === galleryAlbum);
   $('gallery-count').textContent = `${items.length}개`;
   const grid = $('grid'); grid.innerHTML = '';
   for (const it of items) {
     const tile = document.createElement('div');
     tile.className = 'tile'; tile.title = it.name;
-    tile.innerHTML = it.isText ? `<div class="vthumb">본문</div><div class="cap"></div>` : it.isVideo ? `<div class="vthumb">🎬</div><div class="cap"></div>`
-      : `<img loading="lazy" src="${toFileUrl(it.path)}" onerror="this.outerHTML='🎬'" /><div class="cap"></div>`;
+    tile.innerHTML = it.isText ? `<div class="vthumb">본문</div><div class="cap"></div>` : it.isVideo ? `<div class="vthumb">${ICON.video}</div><div class="cap"></div>`
+      : `<img loading="lazy" src="${toFileUrl(it.path)}" onerror="this.remove()" /><div class="cap"></div>`;
     tile.querySelector('.cap').textContent = it.name;
     tile.onclick = () => it.isText ? openPostText(it.path) : window.api.showItem(it.path);
     grid.appendChild(tile);
@@ -100,7 +136,7 @@ async function renderGallery() {
 // ── 작업 카드 ──
 function cardHtml(t) {
   // 옛 기록에 영상 경로가 thumb으로 들어간 경우가 있어 이미지 파일일 때만 <img>로
-  const thumb = t.thumb && IMG_RE.test(t.thumb) ? `<img src="${toFileUrl(t.thumb)}" onerror="this.outerHTML='🎬'" />` : '🎬';
+  const thumb = t.thumb && IMG_RE.test(t.thumb) ? `<img src="${toFileUrl(t.thumb)}" onerror="this.remove()" />` : (t.documentFile && !t.thumb ? ICON.text : ICON.video);
   return `
     <div class="thumb">${thumb}</div>
     <div class="info">
@@ -126,7 +162,8 @@ function profileCountText(t) {
 }
 function fillCard(li, t) {
   li.className = 'task ' + t.status;
-  li.querySelector('.title').textContent = t.url;
+  li.title = t.url;
+  li.querySelector('.title').textContent = titleOf(t);
   const showErr = t.error && (t.status === 'fail' || (t.status === 'partial' && t.needsLogin));
   // 수집 안내와 결과 요약은 HTML이 아닌 글자로 보여 준다. 복원한 기록도 같은 표시를 쓴다.
   const status = t.status === 'downloading' && t._profile?.message
@@ -135,7 +172,7 @@ function fillCard(li, t) {
   li.querySelector('.statusText').textContent = status + (summary ? ' · ' + summary : '') + (showErr ? ' · ' + t.error : '');
   li.querySelector('.profileCount').textContent = profileCountText(t);
   li.querySelector('.cnt').textContent = fileCountText(t);
-  li.querySelector('.sz').textContent = t.bytes ? `⬇ ${fmtSize(t.bytes)}` : '';
+  li.querySelector('.sz').textContent = t.bytes ? fmtSize(t.bytes) : '';
   const bar = li.querySelector('.bar');
   bar.classList.toggle('indet', t.status === 'downloading' && !t._pct);
   if (t.status === 'done') bar.style.width = '100%';
@@ -144,29 +181,31 @@ function fillCard(li, t) {
   // 오른쪽 버튼: 진행중=취소, 끝=폴더/다시받기
   const right = li.querySelector('.right'); right.innerHTML = '';
   if (t.status === 'downloading') {
-    right.appendChild(mkBtn('✕', '취소', () => window.api.cancelJob(t.id)));
+    right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
   } else if (t.status === 'queued') {
-    right.appendChild(mkBtn('✕', '대기 취소', () => { t.status = 'canceled'; fillCard(li, t); }));
+    right.appendChild(mkBtn('x', '대기 취소', () => { t.status = 'canceled'; fillCard(li, t); }));
   } else {
-    const f = t.file || t.thumb || t.documentFile;
-    if (f) right.appendChild(mkBtn('📂', '폴더 열기', () => window.api.showItem(f)));
+    // 못 받은 카드에는 폴더 버튼을 두지 않는다(열어도 빈 폴더라 헷갈림)
+    const f = t.status === 'fail' ? null : (t.file || t.thumb || t.documentFile);
+    if (f) right.appendChild(mkBtn('folder', '폴더 열기', () => window.api.showItem(f)));
     if (t.documentFile && ['done', 'partial', 'canceled'].includes(t.status)) {
       right.appendChild(mkBtn('본문', t.textCount > 1 ? '첫 번째 본문 열기 (다른 본문은 폴더에서 확인)' : '본문 열기', () => openPostText(t.documentFile)));
     }
-    if (t.status !== 'done') right.appendChild(mkBtn('↻', '다시 받기', () => startOne(t)));
-    right.appendChild(mkBtn('🗑', '기록 지우기 (받은 파일은 남음)', () => removeCard(t)));
+    if (t.status !== 'done') right.appendChild(mkBtn('retry', '다시 받기', () => startOne(t)));
+    right.appendChild(mkBtn('trash', '기록 지우기 (받은 파일은 남음)', () => removeCard(t)));
   }
+  refreshSide();
   // 색 라벨 점
   const ld = li.querySelector('.labeldot');
   ld.style.background = t.label || 'transparent';
-  ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px #d5dade';
+  ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px rgba(127,127,127,.35)';
   ld.onclick = (ev) => {
     ev.stopPropagation();
     const i = LABELS.indexOf(t.label || '');
     t.label = LABELS[(i + 1) % LABELS.length];
     window.api.setTaskLabel(t.id, t.label);
     ld.style.background = t.label || 'transparent';
-    ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px #d5dade';
+    ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px rgba(127,127,127,.35)';
     if (activeLabel != null) render();
   };
 }
@@ -183,17 +222,102 @@ function buildLabels() {
   for (const c of LABELS.slice(1)) {
     const d = document.createElement('span');
     d.className = 'dot'; d.style.background = c; d.title = '이 색만 보기';
-    if (activeLabel === c) d.style.outline = '2px solid #232830';
+    if (activeLabel === c) d.style.outline = '2px solid var(--ink)';
     d.onclick = () => { activeLabel = activeLabel === c ? null : c; buildLabels(); render(); };
     bar.appendChild(d);
   }
 }
 buildLabels();
-function mkBtn(icon, title, onclick) {
+function mkBtn(icon, title, onclick) { // icon: ICON 이름이면 선 아이콘, 아니면 글자 버튼(예: '본문')
   const b = document.createElement('button');
-  b.className = 'act'; b.textContent = icon; b.title = title; b.onclick = onclick;
+  b.className = 'act';
+  if (ICON[icon]) b.innerHTML = ICON[icon]; else b.textContent = icon;
+  b.title = title; b.onclick = onclick;
+  if (b.setAttribute) b.setAttribute('aria-label', title);
   return b;
 }
+
+// ── 진행 섬 · 확인 필요 · 메뉴바 팝업에 상태 알리기 ──
+// 받는 중인 작업은 위쪽 검은 섬 하나로, 실패·일부 받음은 해결 버튼과 함께 "확인이 필요해요"에 모은다.
+const isActive = (t) => t.status === 'downloading' || t.status === 'queued';
+const isNeed = (t) => t.status === 'partial' || t.status === 'fail';
+function progressText(t) {
+  if (t.status === 'queued') return '대기 중';
+  if (t._profile?.message) return t._profile.message;
+  if (t._waiting) return '도구 설치를 기다리는 중';
+  if (t._pct) return `받는 중 ${t._pct}%` + (t._speed ? ' · ' + t._speed : '');
+  return t.count ? `받는 중 · ${t.count}개` : '받는 중';
+}
+function renderIsland() {
+  const el = $('island'); if (!el) return;
+  const act = taskList.filter(isActive);
+  const t = act.find(x => x.status === 'downloading') || act[0];
+  if (!t) { el.hidden = true; el.innerHTML = ''; return; }
+  el.hidden = false;
+  const more = act.length > 1 ? ` · 뒤에 ${act.length - 1}개 더` : '';
+  el.innerHTML = `<div class="th">${ICON.video}</div><div class="tt"><div class="t1"></div><div class="prog"><i class="${t._pct ? '' : 'indet'}" style="width:${t._pct || 0}%"></i></div><div class="t2 num"></div></div><button class="x" title="취소" aria-label="취소">${ICON.x}</button>`;
+  const q = (s) => el.querySelector(s);
+  q('.t1').textContent = titleOf(t);
+  q('.t2').textContent = progressText(t) + more;
+  q('.x').onclick = () => cancelTask(t);
+}
+function renderNeeds() {
+  const wrap = $('needs-wrap'), box = $('needs'); if (!wrap || !box) return;
+  const list = taskList.filter(isNeed).slice(0, 6);
+  wrap.hidden = !list.length; box.innerHTML = '';
+  for (const t of list) {
+    const d = document.createElement('div');
+    d.className = 'need ' + t.status;
+    d.innerHTML = `<div class="ic">${ICON.alert}</div><div class="tt"><div class="t1"></div><div class="t2"></div></div>`;
+    d.querySelector('.t1').textContent = titleOf(t);
+    d.querySelector('.t2').textContent = needText(t);
+    const fix = document.createElement('button');
+    fix.className = 'fix';
+    if (t.needsLogin) { fix.innerHTML = ICON.key + '로그인하고 다시'; fix.onclick = () => loginThenRetry(t); }
+    else { fix.innerHTML = ICON.retry + (t.status === 'partial' ? '빠진 것 다시' : '다시 받기'); fix.onclick = () => startOne(t); }
+    d.appendChild(fix);
+    box.appendChild(d);
+  }
+}
+function needText(t) {
+  if (t.needsLogin) return '로그인이 필요해요';
+  if (t.status === 'partial') return '일부만 받았어요' + (t.summary ? ' · ' + t.summary : '');
+  return t.error ? String(t.error).split(/\r?\n/)[0].slice(0, 120) : '받지 못했어요';
+}
+function cancelTask(t) {
+  if (t.status === 'downloading') window.api.cancelJob(t.id);
+  else if (t.status === 'queued') { t.status = 'canceled'; if (els[t.id]) fillCard(els[t.id], t); else refreshSide(); }
+}
+async function loginThenRetry(t) {
+  if (!$('url').value.trim()) $('url').value = t.url; // 그 사이트 로그인 창을 연다
+  await $('instalogin').onclick();
+  if ($('url').value.trim() === t.url) $('url').value = '';
+  if ($('usecookie').checked) startOne(t);
+}
+let lastPublish = 0;
+function publishState(force) { // 메뉴바 팝업·아이콘이 볼 요약. 자주 오는 진행률은 0.25초에 한 번만.
+  const bridge = window.api; // 선택 기능: 없으면(예전 preload) 조용히 넘어간다
+  if (typeof bridge.publishState !== 'function') return;
+  const now = Date.now();
+  if (!force && now - lastPublish < 250) return;
+  lastPublish = now;
+  const pick = (t) => ({ id: t.id, url: t.url, title: titleOf(t), site: siteOf(t.url), status: t.status,
+    pct: t._pct || 0, text: isActive(t) ? progressText(t) : isNeed(t) ? needText(t) : '', needsLogin: !!t.needsLogin,
+    thumb: t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb) : null, file: t.file || t.documentFile || null,
+    count: t.count || 0, isText: !!t.documentFile && !t.thumb });
+  const weekAgo = now - 7 * 86400000;
+  const recent = taskList.filter(t => t.status === 'done' || t.status === 'partial')
+    .sort((a, b) => (b._seq || 0) - (a._seq || 0));
+  bridge.publishState({
+    active: taskList.filter(isActive).slice(0, 3).map(pick),
+    activeCount: taskList.filter(isActive).length,
+    needs: taskList.filter(isNeed).slice(0, 4).map(pick),
+    needCount: taskList.filter(isNeed).length,
+    recent: recent.slice(0, 6).map(pick),
+    week: recent.filter(t => !t.at || Date.parse(t.at) >= weekAgo).reduce((s, t) => s + (t.count || 1), 0),
+  });
+}
+function refreshSide(force) { renderIsland(); renderNeeds(); publishState(force); }
 
 // 정렬 + 검색 반영해 목록 전체 다시 그림
 function render() {
@@ -215,6 +339,12 @@ function render() {
     els[t.id] = li;
   }
   $('count').textContent = `${taskList.length}개`;
+  const empty = $('tasks-empty');
+  if (empty) {
+    empty.hidden = !!list.length;
+    empty.textContent = taskList.length ? '찾는 기록이 없어요' : '링크를 붙여넣고 [받기]를 누르면 여기에 쌓여요. 창에 링크를 끌어다 놓아도 돼요.';
+  }
+  refreshSide(true);
 }
 $('sort').onchange = render;
 $('filter').oninput = render;
@@ -261,6 +391,8 @@ async function runOne(t) {
   const r = await window.api.download(t.id, t.url, t.mode, useCookie, thumbnail, t.extra)
     .catch(() => ({ ok: false, count: 0, bytes: 0 })); // IPC까지 죽어도 카드는 실패로 마감
   t.status = r.canceled ? 'canceled' : r.ok ? 'done' : (r.count > 0 ? 'partial' : 'fail');
+  t._waiting = false; t._speed = '';
+  if (!t.at) t.at = new Date().toISOString();
   t.count = r.count; t.bytes = r.bytes; t.error = r.error; t.needsLogin = !!r.needsLogin;
   t.documentFile = r.documentFile || null; t.textCount = r.textCount ?? null; t.mediaCount = r.mediaCount ?? null;
   // 수집이 끝난 이유 등 엔진의 결과 안내를 완료 카드에도 남긴다.
@@ -271,6 +403,7 @@ async function runOne(t) {
   if (r.thumb) t.thumb = r.thumb; // 새 정보가 없으면 기존 썸네일·파일 유지 ('다시 받기'가 카드를 비우지 않게)
   if (r.file) t.file = r.file;
   if (els[t.id]) fillCard(els[t.id], t);
+  refreshSide(true);
   if (t.status === 'done' && (await window.api.getSettings()).autoRemove) removeCard(t); // 설정: 완료 자동 제거
 }
 function addTasks(urls, mode) {
@@ -311,7 +444,6 @@ async function start() {
   await enqueueUrls(urls, mode);
 }
 $('go').onclick = start;
-$('play').onclick = start;
 $('url').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); start(); }
 });
@@ -330,8 +462,11 @@ window.api.onJobEvent((ev) => {
     }
     return;
   }
+  if (ev.type === 'waiting') t._waiting = true;
+  if (ev.type === 'progress') { t._waiting = false; if (ev.percent != null) { t._pct = ev.percent; t._speed = ev.speed || ''; } else if (ev.files != null) t.count = ev.files; }
+  renderIsland(); publishState();
   if (!li) return;
-  if (ev.type === 'waiting') { li.querySelector('.statusText').textContent = '🔧 도구 설치 기다리는 중…'; return; }
+  if (ev.type === 'waiting') { li.querySelector('.statusText').textContent = '도구 설치를 기다리는 중…'; return; }
   if (ev.type === 'progress' && ev.percent != null) {
     t._pct = ev.percent; li.querySelector('.bar').classList.remove('indet');
     li.querySelector('.bar').style.width = ev.percent + '%';
@@ -380,11 +515,11 @@ function renderToolBanner(list) {
   const bad = list.filter(x => x.status === 'error' || x.status === 'missing');
   if (busy.length) {
     el.className = 'toolbanner';
-    el.textContent = '🔧 ' + busy.map(x => `${x.label} ${x.version ? '업데이트 ' : ''}${TOOL_BUSY[x.status]}${x.percent != null ? ' ' + x.percent + '%' : ''}`).join(' · ')
-      + (busy.some(x => !x.version) ? ' — 그동안 넣은 작업은 설치가 끝나면 시작해요' : ''); // 새 설치일 때만 작업이 기다린다
+    el.textContent = busy.map(x => `${x.label} ${x.version ? '업데이트 ' : ''}${TOOL_BUSY[x.status]}${x.percent != null ? ' ' + x.percent + '%' : ''}`).join(' · ')
+      + (busy.some(x => !x.version) ? ' · 그동안 넣은 작업은 설치가 끝나면 시작해요' : ''); // 새 설치일 때만 작업이 기다린다
   } else if (bad.some(x => x.status === 'error')) {
     el.className = 'toolbanner bad';
-    el.textContent = '⚠ 도구 설치 실패: ' + bad.map(x => x.label).join(', ') + ' — 눌러서 설정에서 다시 시도';
+    el.textContent = '도구 설치 실패: ' + bad.map(x => x.label).join(', ') + ' · 눌러서 설정에서 다시 시도';
   } else { el.hidden = true; return; }
   el.hidden = false;
 }
@@ -393,12 +528,24 @@ $('toolbanner').onclick = () => window.api.openSettings();
 (window.api.appUpdate?.() ?? Promise.resolve(null)).then((u) => { // 알림은 덤: 연결이 없어도 화면은 그대로 뜬다
   if (!u) return;
   const el = $('updatebanner');
-  el.textContent = `🆕 새 버전 ${u.latest}이 나왔어요 — 눌러서 업데이트`;
+  el.textContent = `새 버전 ${u.latest}이 나왔어요 · 눌러서 업데이트`;
   el.onclick = () => { el.textContent = `새 버전 ${u.latest} 받는 중… 끝나면 받냥이가 다시 켜져요`; window.api.openAppUpdate?.(); };
   el.hidden = false;
 }).catch(() => {});
 window.api.toolsStatus().then(renderToolBanner);
 window.api.onToolsChanged(renderToolBanner);
+
+// 메뉴바(트레이) 팝업에서 온 요청: 받기·다시 받기·취소·로그인. 작업 목록은 이 창이 관리한다.
+window.api.onPopCommand?.((cmd) => {
+  if (!cmd) return;
+  const t = cmd.id ? taskList.find(x => x.id === cmd.id) : null;
+  if (cmd.type === 'add' && Array.isArray(cmd.urls)) enqueueUrls(cmd.urls.filter(u => /^https?:\/\//i.test(u)), cmd.mode || $('mode').value);
+  else if (cmd.type === 'retry' && t) startOne(t);
+  else if (cmd.type === 'cancel' && t) cancelTask(t);
+  else if (cmd.type === 'login' && t) loginThenRetry(t);
+  else if (cmd.type === 'tab') showTab(cmd.tab === 'gallery' ? 'gallery' : 'dl');
+  else if (cmd.type === 'sync') publishState(true);
+});
 
 // 시작 시 저장된 작업 복원
 (async () => {

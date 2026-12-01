@@ -81,6 +81,45 @@ const TOOL_SPECS = {
 };
 const ORDER = ['ytdlp', 'deno', 'gallerydl', 'aria2', 'ffmpeg']; // 작은 것부터(ffmpeg 200MB는 마지막)
 
+// ── 맥용 도구 ──
+// yt-dlp·gallery-dl·Deno는 Windows와 같은 GitHub 배포처의 맥 파일을 쓴다.
+// ffmpeg·ffprobe는 GitHub 배포가 없어 martin-riedl.de 빌드를 쓴다(arm64/amd64, 파일마다 .sha256 공개).
+// aria2는 공식 맥 파일이 없어 맥에서는 설치하지 않는다(직접 파일 링크는 yt-dlp가 대신 받는다).
+function macSpecs(arch) {
+  const denoArch = arch === 'arm64' ? 'aarch64' : 'x86_64';
+  const ffArch = arch === 'arm64' ? 'arm64' : 'amd64';
+  const riedl = (file) => `https://ffmpeg.martin-riedl.de/redirect/latest/macos/${ffArch}/release/${file}.zip`;
+  return {
+    ytdlp: { ...TOOL_SPECS.ytdlp, asset: /^yt-dlp_macos$/, files: { 'yt-dlp': null } },
+    deno: {
+      ...TOOL_SPECS.deno,
+      asset: new RegExp(`^deno-${denoArch}-apple-darwin\\.zip$`),
+      files: { deno: /(?:^|\/)deno$/ },
+      sums: `deno-${denoArch}-apple-darwin.zip.sha256sum`,
+    },
+    gallerydl: { ...TOOL_SPECS.gallerydl, asset: /^gallery-dl_macos$/, files: { 'gallery-dl': null } },
+    ffmpeg: {
+      label: 'ffmpeg', direct: riedl('ffmpeg'),
+      files: { ffmpeg: /(?:^|\/)ffmpeg$/ },
+      interval: 30 * DAY, versionArgs: ['-version'],
+      display: (release) => release.tag_name,
+    },
+    ffprobe: {
+      label: 'ffprobe', direct: riedl('ffprobe'),
+      files: { ffprobe: /(?:^|\/)ffprobe$/ },
+      interval: 30 * DAY, versionArgs: ['-version'],
+      display: (release) => release.tag_name,
+    },
+  };
+}
+const MAC_ORDER = ['ytdlp', 'deno', 'gallerydl', 'ffmpeg', 'ffprobe'];
+
+// 지금 컴퓨터에 맞는 도구 설정. Windows·맥에서만 자동 설치를 켠다.
+function platformTools(platform = process.platform, arch = process.arch) {
+  if (platform === 'darwin') return { specs: macSpecs(arch), order: MAC_ORDER, enabled: true };
+  return { specs: TOOL_SPECS, order: ORDER, enabled: platform === 'win32' };
+}
+
 function sha256(s) { return crypto.createHash('sha256').update(s).digest('hex'); }
 
 // "해시  파일이름" 형식(sha256sum 출력)에서 파일 이름의 해시를 찾는다
@@ -114,7 +153,8 @@ class ToolManager extends EventEmitter {
     super();
     this.binDir = opts.binDir;
     this.fetch = opts.fetch || ((u, o) => fetch(u, o));
-    this.enabled = opts.enabled != null ? opts.enabled : process.platform === 'win32';
+    this.enabled = opts.enabled != null ? opts.enabled : (process.platform === 'win32' || process.platform === 'darwin');
+    this.platform = opts.platform || process.platform;
     this.specs = opts.specs || TOOL_SPECS;
     this.order = opts.order || ORDER.filter(n => this.specs[n]);
     this.apiBase = opts.apiBase || 'https://api.github.com';
@@ -241,10 +281,14 @@ class ToolManager extends EventEmitter {
     }
 
     this._set(name, { status: 'checking', error: null, percent: null });
-    const release = await this._getJson(`${this.apiBase}/repos/${spec.repo}/releases/latest`);
-    const asset = (release.assets || []).find(a => spec.asset.test(a.name));
-    if (!asset) throw new Error(`${spec.label}: 최신 릴리스에서 받을 파일을 못 찾았어요`);
-    const expected = await this._expectedHash(spec, release, asset);
+    let release, asset, expected;
+    if (spec.direct) ({ release, asset, expected } = await this._resolveDirect(spec));
+    else {
+      release = await this._getJson(`${this.apiBase}/repos/${spec.repo}/releases/latest`);
+      asset = (release.assets || []).find(a => spec.asset.test(a.name));
+      if (!asset) throw new Error(`${spec.label}: 최신 릴리스에서 받을 파일을 못 찾았어요`);
+      expected = await this._expectedHash(spec, release, asset);
+    }
     const id = spec.identity ? spec.identity(release, expected) : release.tag_name;
     const display = spec.display ? spec.display(release, asset) : release.tag_name;
     this._set(name, { latest: display });
@@ -294,6 +338,28 @@ class ToolManager extends EventEmitter {
     }
   }
 
+  // GitHub 밖 배포처(맥 ffmpeg): "최신" 주소가 실제 버전 주소로 넘겨 주고, 그 주소 + .sha256에 해시가 있다.
+  async _resolveDirect(spec) {
+    const res = await this.fetch(spec.direct, { headers: { Range: 'bytes=0-0', 'User-Agent': 'downcat-tool-updater' }, signal: AbortSignal.timeout(20000) });
+    if (!res.ok && res.status !== 206) throw new Error(`${spec.label}: 최신 버전 확인 실패 (HTTP ${res.status})`);
+    try { await res.arrayBuffer(); } catch {}
+    const url = res.url || spec.direct;
+    const name = url.split('/').pop();
+    const expected = parseSums(await this._getText(url + '.sha256'), name);
+    if (!expected) throw new Error(`${spec.label}: 원본 해시를 구할 곳이 없어 설치하지 않았어요`);
+    const ver = (url.match(/\/\d+_([^/]+)\/[^/]+$/) || [])[1] || name; // .../1795207104_9.1/ffmpeg.zip → 9.1
+    return { release: { tag_name: ver }, asset: { name, browser_download_url: url }, expected };
+  }
+
+  // 맥: 받은 실행 파일에 실행 권한을 주고, 격리 표시가 붙어 있으면 떼어 낸다(없으면 그냥 넘어간다).
+  // ponytail: 서명 없는 arm64 파일의 임시 서명(codesign -s -)은 실제 맥에서 확인 전이라 실패해도 무시한다.
+  _prepareExec(file) {
+    if (this.platform !== 'darwin') return;
+    try { fs.chmodSync(file, 0o755); } catch {}
+    execFile('xattr', ['-d', 'com.apple.quarantine', file], () => {});
+    execFile('codesign', ['-v', file], (err) => { if (err) execFile('codesign', ['--force', '-s', '-', file], () => {}); });
+  }
+
   // 새 파일을 제자리에 넣는다. 옛 파일은 이름을 바꿔 비켜 두고(실행 중이어도 됨) 지울 수 있으면 지운다.
   _swap(src, dest) {
     let old = null;
@@ -303,6 +369,7 @@ class ToolManager extends EventEmitter {
     }
     try { fs.renameSync(src, dest); }
     catch (e) { if (old) { try { fs.renameSync(old, dest); } catch {} } throw e; }
+    this._prepareExec(dest);
     if (old) { try { fs.rmSync(old, { force: true }); } catch {} } // 실행 중이면 못 지움 → 다음 실행 때 정리
   }
 
@@ -384,7 +451,7 @@ function toolsFor(engineTool) {
   return undefined; // 모름 → 전부
 }
 
-module.exports = { createToolManager, ToolManager, TOOL_SPECS, parseSums, toolsFor, DAY };
+module.exports = { createToolManager, ToolManager, TOOL_SPECS, parseSums, toolsFor, platformTools, macSpecs, DAY };
 
 // 📌 이 코드가 하는 일: 받냥이가 쓰는 5가지 도구를 "공식 배포처에서 받아 → 지문(해시)이 원본과 같은지 확인하고 →
 // bin 폴더에 넣는" 일을 자동으로 한다. 하루 한 번 새 버전이 있는지 보고, 도구를 까는 동안 들어온 작업은 줄 세워 기다리게 한다.

@@ -78,7 +78,7 @@ test('프로필 게시물 진행과 일반 파일 개수는 서로 덮어쓰지 
   const li = h.elements.get('tasks').children[0];
   assert.match(li.querySelector('.profileCount').textContent, /게시물.*0\s*\/\s*12/);
   h.callbacks.job({ jobId: 'profile', type: 'progress', files: 2 });
-  assert.match(li.querySelector('.cnt').textContent, /2p/); assert.match(li.querySelector('.profileCount').textContent, /0\s*\/\s*12/);
+  assert.match(li.querySelector('.cnt').textContent, /2개/); assert.match(li.querySelector('.profileCount').textContent, /0\s*\/\s*12/);
   h.evaluate('render()'); assert.match(h.elements.get('tasks').children[0].querySelector('.profileCount').textContent, /0\s*\/\s*12/);
 });
 test('수집 중 게시물 개수는 전체 수를 모를 때도 별도로 표시한다', async () => {
