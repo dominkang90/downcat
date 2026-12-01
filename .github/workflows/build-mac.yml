@@ -20,6 +20,8 @@ jobs:
       - name: 테스트 (일부는 Windows 전용이라 실패해도 빌드는 계속)
         run: npm test
         continue-on-error: true
+      - name: Spotlight 색인 끄기 (DMG 떼어내기 '사용 중' 실패 방지)
+        run: sudo mdutil -a -i off || true
       - name: 맥 앱 만들기 (서명 없음 + 임시 서명)
         run: npm run dist:mac
         env:

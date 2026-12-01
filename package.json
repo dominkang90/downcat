@@ -98,7 +98,7 @@
       "darkModeSupport": true
     },
     "dmg": {
-      "title": "받냥이 ${version}",
+      "title": "DownCat ${version}",
       "artifactName": "DownCat-${version}-mac-${arch}.${ext}"
     },
     "protocols": [
