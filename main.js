@@ -619,6 +619,7 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
   jobs[jobId] = ac;
   // 이 작업이 쓸 도구를 설치하는 중이면, 설치가 끝날 때까지 기다렸다가 받는다(그동안 취소도 가능)
   const need = toolsFor(engine.pickTool(url, mode || 'auto'));
+  if (IS_MAC && need && need.includes('ffmpeg')) need.push('ffprobe'); // 맥은 ffprobe를 따로 설치한다
   if (!tools.isReady(need)) {
     send({ type: 'waiting', line: '도구 설치가 끝나면 시작해요' });
     await Promise.race([

@@ -445,10 +445,9 @@ function createToolManager(opts) { return new ToolManager(opts); }
 
 // 다운로드 하나가 어떤 도구를 쓰는지(자동 분배 결과 기준). yt-dlp는 고화질 병합에 ffmpeg,
 // YouTube JavaScript 실행에는 Deno, "지원 안 하는 주소" 재시도에는 gallery-dl도 기다린다.
-function toolsFor(engineTool, platform = process.platform) {
+function toolsFor(engineTool) {
   if (engineTool === 'threads' || engineTool === 'x' || engineTool === 'telegram') return []; // Electron만 있으면 됨: 다른 도구 설치를 기다리지 않는다
-  if (engineTool === 'ytdlp') return platform === 'darwin' // 맥은 ffprobe를 따로 설치한다
-    ? ['ytdlp', 'deno', 'ffmpeg', 'ffprobe', 'gallerydl'] : ['ytdlp', 'deno', 'ffmpeg', 'gallerydl'];
+  if (engineTool === 'ytdlp') return ['ytdlp', 'deno', 'ffmpeg', 'gallerydl'];
   if (engineTool === 'gallerydl') return ['gallerydl'];
   if (engineTool === 'aria2') return ['aria2'];
   return undefined; // 모름 → 전부
