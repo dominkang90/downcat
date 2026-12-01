@@ -4,6 +4,10 @@
 name: 맥 빌드
 on:
   workflow_dispatch:
+  pull_request:            # PR마다 맥 앱을 만들어 확인한다(문서만 바뀌면 건너뜀)
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
 jobs:
   mac:
     runs-on: macos-14
