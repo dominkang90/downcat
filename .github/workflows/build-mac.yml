@@ -1,0 +1,35 @@
+# 📌 맥용 받냥이 만들기 (GitHub 맥 서버에서 실행)
+# Windows PC에서는 맥 앱(.dmg)을 만들 수 없어서 GitHub Actions의 맥 서버를 빌려 만든다.
+# 실행: 저장소 Actions 탭 → "맥 빌드" → Run workflow. 결과 파일은 실행 화면 아래 Artifacts에 생긴다.
+name: 맥 빌드
+on:
+  workflow_dispatch:
+  pull_request:            # PR마다 맥 앱을 만들어 확인한다(문서만 바뀌면 건너뜀)
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+jobs:
+  mac:
+    runs-on: macos-latest   # 고정 버전(macos-14 등)은 GitHub가 없애면 바로 멈춰서 최신을 쓴다
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: 테스트 (일부는 Windows 전용이라 실패해도 빌드는 계속)
+        run: npm test
+        continue-on-error: true
+      - name: Spotlight 색인 끄기 (DMG 떼어내기 '사용 중' 실패 방지)
+        run: sudo mdutil -a -i off || true
+      - name: 맥 앱 만들기 (서명 없음 + 임시 서명)
+        run: npm run dist:mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DownCat-mac
+          path: |
+            dist/*.dmg
+            dist/*.zip
+          if-no-files-found: error

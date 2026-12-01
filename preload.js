@@ -1,6 +1,9 @@
 'use strict';
 const { contextBridge, ipcRenderer } = require('electron');
 
+// 맥은 신호등 버튼이 위쪽 줄 안에 들어와서, 화면이 운영체제에 맞게 자리를 비울 수 있도록 표시를 단다.
+window.addEventListener('DOMContentLoaded', () => { try { document.body.classList.add('platform-' + process.platform); } catch {} });
+
 contextBridge.exposeInMainWorld('api', {
   download: (jobId, url, mode, useCookie, thumbnail, extra) => ipcRenderer.invoke('download', { jobId, url, mode, useCookie, thumbnail, extra }),
   expandListing: (url) => ipcRenderer.invoke('expand-listing', url),
@@ -30,4 +33,16 @@ contextBridge.exposeInMainWorld('api', {
   onJobEvent: (cb) => ipcRenderer.on('job-event', (_e, data) => cb(data)),
   onClipboardUrl: (cb) => ipcRenderer.on('clipboard-url', (_e, url) => cb(url)),
   onBridgeJob: (cb) => ipcRenderer.on('bridge-job', (_e, job) => cb(job)),
+  // ── 메뉴바(트레이) 팝업 ──
+  // 큰 창 → 팝업: 작업 요약을 올리고, 팝업이 보낸 요청(받기·다시 받기 등)을 받는다.
+  publishState: (state) => ipcRenderer.send('pop-state', state),
+  onPopCommand: (cb) => ipcRenderer.on('pop-command', (_e, cmd) => cb(cmd)),
+  // 팝업 쪽
+  popCommand: (cmd) => ipcRenderer.send('pop-command', cmd),
+  popGetState: () => ipcRenderer.invoke('pop-get-state'),
+  onPopState: (cb) => ipcRenderer.on('pop-state', (_e, state) => cb(state)),
+  onPopShown: (cb) => ipcRenderer.on('pop-shown', (_e, info) => cb(info)),
+  popOpenMain: (tab) => ipcRenderer.send('pop-open-main', tab),
+  popHide: () => ipcRenderer.send('pop-hide'),
+  popResize: (h) => ipcRenderer.send('pop-resize', h),
 });

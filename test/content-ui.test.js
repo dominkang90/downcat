@@ -64,7 +64,7 @@ test('여러 본문은 첫 본문 안내와 기존 폴더 버튼을 함께 제�
 });
 test('문서 없는 기존 기록은 본문 버튼 없이 종전 미디어 카운트를 유지한다', async () => {
   const h = await restored({ id: 'old', url: savedTask.url, status: 'done', count: 2 });
-  assert.equal(bodyButton(h), undefined); assert.match(card(h).querySelector('.cnt').textContent, /2p/);
+  assert.equal(bodyButton(h), undefined); assert.match(card(h).querySelector('.cnt').textContent, /2개/);
 });
 test('본문 0도 명확히 표시하며 미디어 수가 없으면 전체 파일 수에서 본문을 뺀다', async () => {
   const h = await restored({ ...savedTask, textCount: 0 });

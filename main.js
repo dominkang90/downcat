@@ -1,5 +1,6 @@
 'use strict';
-const { app, BrowserWindow, ipcMain, dialog, shell, session, clipboard, Notification, net } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, session, clipboard, Notification, net, Tray, Menu, nativeImage, nativeTheme, screen } = require('electron');
+const IS_MAC = process.platform === 'darwin';
 const fs = require('fs');
 const path = require('path');
 
@@ -7,7 +8,9 @@ const path = require('path');
 // 사용자 데이터를 둘 곳. 설치판(설치 프로그램)은 업데이트·제거 때 설치 폴더가 통째로 지워지므로
 // %APPDATA%\downcat에 두고, 받은 파일 기본 위치는 "다운로드\받냥이"로 한다.
 // 소스에서 받냥이.bat으로 켤 때는 예전처럼 이 폴더 안에 둔다.
-const DATA_DIR = app.isPackaged ? app.getPath('userData') : __dirname;
+// 시험용: DOWNCAT_USER_DATA를 주면 그 폴더를 사용자 데이터로 쓴다(실제 설치본 설정·기록을 건드리지 않게).
+if (process.env.DOWNCAT_USER_DATA) app.setPath('userData', process.env.DOWNCAT_USER_DATA);
+const DATA_DIR = app.isPackaged || process.env.DOWNCAT_USER_DATA ? app.getPath('userData') : __dirname;
 const LOG_FILE = path.join(DATA_DIR, 'logs', 'main.log');
 function log(...parts) {
   try {
@@ -37,7 +40,7 @@ function markReady(extra) {
 }
 
 const engine = require('./engine');
-const { createToolManager, toolsFor } = require('./tools');
+const { createToolManager, toolsFor, platformTools } = require('./tools');
 
 const CONFIG = path.join(DATA_DIR, 'config.json');
 const TASKS = path.join(DATA_DIR, 'tasks.json');
@@ -79,7 +82,7 @@ const jobs = {}; // jobId -> AbortController (실행 중인 다운로드, 취소
 const BIN_DIR = path.join(DATA_DIR, 'bin');
 engine.setBinDir(BIN_DIR);
 engine.setThumbsDir(path.join(DATA_DIR, 'thumbs'));
-const tools = createToolManager({ binDir: BIN_DIR, fetch: (u, o) => net.fetch(u, o) });
+const tools = createToolManager({ binDir: BIN_DIR, fetch: (u, o) => net.fetch(u, o), ...platformTools() }); // Windows·맥은 각자 맞는 도구 파일을 받는다
 const lastToolLog = {};
 tools.on('change', (snap) => { // 설정 창·메인 창에 진행 상황 전달
   for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('tools-changed', snap);
@@ -100,18 +103,46 @@ if (!app.requestSingleInstanceLock()) {
   log('이미 켜진 받냥이가 있어 이번 실행은 닫음(작업 관리자에서 electron.exe 확인)');
   markReady({ alreadyRunning: true });
   app.quit();
-} else app.on('second-instance', () => {
-  if (mainWin && !mainWin.isDestroyed()) { if (mainWin.isMinimized()) mainWin.restore(); mainWin.focus(); }
-});
+} else app.on('second-instance', () => showMain());
+// 맥: 확장이 downcat:// 주소로 깨우면 이 이벤트가 온다(주소 내용은 읽지 않는다. Windows의 second-instance와 같은 역할).
+app.on('open-url', (e) => { e.preventDefault(); if (app.isReady()) showMain(); });
+
+// 큰 창을 닫아도 받는 중인 작업은 계속돼야 한다(작업 목록은 큰 창 화면이 관리).
+// 그래서 [닫기]는 창을 숨기기만 하고, 진짜 종료는 메뉴바/트레이 아이콘의 [종료]나 ⌘Q로 한다.
+let quitting = false;
+app.on('before-quit', () => { quitting = true; });
+function showMain(tab) {
+  if (!mainWin || mainWin.isDestroyed()) createWindow();
+  if (IS_MAC && app.dock) app.dock.show();
+  if (mainWin.isMinimized()) mainWin.restore();
+  mainWin.show(); mainWin.focus();
+  if (IS_MAC) app.focus({ steal: true });
+  if (tab) mainWin.webContents.send('pop-command', { type: 'tab', tab });
+}
 
 function createWindow() {
   const win = new BrowserWindow({
-    width: 820, height: 680, minWidth: 600, minHeight: 460,
-    title: '받냥이 - 다운로드',
+    width: 880, height: 720, minWidth: 560, minHeight: 460,
+    title: '받냥이',
     alwaysOnTop: settings.alwaysOnTop,
+    autoHideMenuBar: true,
+    titleBarStyle: IS_MAC ? 'hiddenInset' : 'default', // 맥: 신호등 버튼이 위쪽 줄 안에 들어온다
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#161618' : '#f5f5f7',
+    icon: IS_MAC ? undefined : path.join(__dirname, 'assets', 'brand', 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   mainWin = win;
+  win.on('close', (e) => {
+    if (quitting || !tray) return; // 트레이를 못 만들었으면 예전처럼 닫기 = 종료(다시 찾을 길이 없으므로)
+    e.preventDefault();
+    win.hide();
+    if (IS_MAC && app.dock) app.dock.hide();
+    if (!IS_MAC && tray && !settings.trayHintShown) { // 처음 한 번만 어디로 갔는지 알려 준다
+      settings.trayHintShown = true; saveCfg();
+      tray.displayBalloon({ iconType: 'info', title: '받냥이는 여기 있어요',
+        content: '작업 표시줄 오른쪽의 고양이 아이콘을 누르면 다시 열려요. 끄려면 아이콘을 오른쪽 클릭 → 종료.' });
+    }
+  });
   win.on('closed', () => log('메인 창 닫힘'));
   win.webContents.once('did-finish-load', () => { log('창 열림'); markReady(); });
   win.webContents.on('did-fail-load', (_e, code, desc) => log('화면 불러오기 실패', code, desc));
@@ -143,6 +174,7 @@ app.whenReady().then(() => {
   if (process.defaultApp) app.setAsDefaultProtocolClient('downcat', process.execPath, [path.resolve(process.argv[1])]);
   else app.setAsDefaultProtocolClient('downcat');
   createWindow();
+  createTray();
   startClipboardWatch();
   tools.start().catch((e) => console.error('[tools]', e)); // 없는 도구 설치 + 하루 한 번 업데이트 확인
   // 로컬 브리지: 확장이 던진 URL을 clipboard-url과 같은 방식으로 창에 넣는다.
@@ -173,7 +205,121 @@ app.whenReady().then(() => {
       }
     },
   });
-  app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  app.on('activate', () => showMain()); // 맥: Dock·Launchpad에서 다시 누르면 큰 창
+});
+
+// ── 메뉴바(맥) · 트레이(Windows) ──
+// 아이콘을 누르면 작은 팝업이 뜨고, 거기서 바로 링크를 넣어 받는다.
+// 맥 아이콘은 템플릿 이미지(검정+투명)라 밝은/어두운 메뉴바에 맞게 맥이 색을 바꾼다.
+// 상태(대기·받는 중·완료·오류)는 색이 아니라 머리 안 모양으로 바뀐다.
+let tray = null, popWin = null, popState = null;
+let trayFlash = null, trayFlashTimer = null, lastNeedCount = null, lastRecentId = null;
+const trayImages = {};
+function trayImage(state) {
+  const key = IS_MAC ? state : 'win';
+  if (trayImages[key]) return trayImages[key];
+  const img = nativeImage.createFromPath(path.join(__dirname, 'assets', 'tray', IS_MAC ? `${state}Template.png` : 'win.png'));
+  if (IS_MAC) img.setTemplateImage(true);
+  return (trayImages[key] = img);
+}
+function createTray() {
+  try {
+    tray = new Tray(trayImage('idle'));
+  } catch (e) { log('트레이 아이콘 만들기 실패', e); return; }
+  tray.setToolTip('받냥이');
+  tray.on('click', togglePopover);
+  tray.on('right-click', () => tray.popUpContextMenu(Menu.buildFromTemplate([
+    { label: '받냥이 열기', click: () => showMain() },
+    { label: '설정', click: () => openSettingsWin() },
+    { type: 'separator' },
+    { label: '받냥이 종료', click: () => { quitting = true; app.quit(); } },
+  ])));
+  createPopover();
+}
+function createPopover() {
+  popWin = new BrowserWindow({
+    width: 360, height: 480, show: false, frame: false, resizable: false, movable: false,
+    minimizable: false, maximizable: false, fullscreenable: false, skipTaskbar: true, alwaysOnTop: true,
+    transparent: IS_MAC, vibrancy: IS_MAC ? 'popover' : undefined, visualEffectState: IS_MAC ? 'active' : undefined,
+    backgroundColor: IS_MAC ? '#00000000' : (nativeTheme.shouldUseDarkColors ? '#1f1f22' : '#ffffff'),
+    roundedCorners: true, hasShadow: true,
+    webPreferences: { preload: path.join(__dirname, 'preload.js') },
+  });
+  if (IS_MAC) popWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  popWin.loadFile('popover.html');
+  popWin.webContents.on('console-message', (e) => {
+    if (e.level === 'error') log('팝업 오류', `${e.message} (${path.basename(e.sourceId || '')}:${e.lineNumber})`);
+  });
+  popWin.on('blur', () => { if (!popWin.webContents.isDevToolsOpened()) popWin.hide(); });
+  popWin.on('hide', () => { popHiddenAt = Date.now(); });
+  popWin.on('closed', () => { popWin = null; });
+}
+function placePopover() {
+  const [w, h] = popWin.getSize();
+  const tb = tray.getBounds();
+  const hasBounds = tb && (tb.width || tb.height);
+  const pt = hasBounds ? { x: Math.round(tb.x + tb.width / 2), y: Math.round(tb.y + tb.height / 2) } : screen.getCursorScreenPoint();
+  const wa = screen.getDisplayNearestPoint(pt).workArea;
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const x = clamp(Math.round(pt.x - w / 2), wa.x + 8, wa.x + wa.width - w - 8);
+  const atTop = IS_MAC || pt.y < wa.y + wa.height / 2; // 맥 메뉴바는 위, Windows 작업 표시줄은 보통 아래
+  const y = atTop ? clamp((hasBounds ? tb.y + tb.height : wa.y) + 6, wa.y, wa.y + wa.height - h)
+    : clamp((hasBounds ? tb.y : wa.y + wa.height) - h - 8, wa.y, wa.y + wa.height - h);
+  popWin.setPosition(x, y, false);
+}
+let popHiddenAt = 0;
+async function togglePopover() {
+  if (!popWin || popWin.isDestroyed()) createPopover();
+  if (popWin.isVisible()) { popWin.hide(); return; }
+  // 열린 팝업에서 아이콘을 다시 누르면, 창 밖 클릭(blur)으로 먼저 닫힌다. 그때 다시 열지 않는다.
+  if (Date.now() - popHiddenAt < 300) return;
+  placePopover();
+  popWin.show(); popWin.focus();
+  // 복사해 둔 링크가 있으면 입력창에 흐리게 제안한다(이미 받은 주소는 빼고). 클립보드는 이때 한 번만 읽는다.
+  const clip = await readClip();
+  const known = new Set([...(popState?.active || []), ...(popState?.recent || [])].map(t => t.url));
+  popWin.webContents.send('pop-shown', { clip: /^https?:\/\/\S+$/.test(clip) && !known.has(clip) ? clip : null });
+}
+function flashTray(state, ms) {
+  trayFlash = state; clearTimeout(trayFlashTimer);
+  trayFlashTimer = setTimeout(() => { trayFlash = null; updateTray(popState); }, ms);
+}
+function updateTray(state) {
+  if (!tray || !state) return;
+  const recentId = state.recent && state.recent[0] ? state.recent[0].id : null;
+  if (lastNeedCount != null && state.needCount > lastNeedCount) flashTray('bad', 5000);
+  else if (lastRecentId !== null && recentId && recentId !== lastRecentId && state.recent[0].status === 'done') flashTray('done', 2600);
+  lastNeedCount = state.needCount; lastRecentId = recentId || '';
+  const dl = (state.active || []).find(t => t.status === 'downloading');
+  const icon = trayFlash || (dl ? 'dl' : 'idle');
+  if (IS_MAC) {
+    tray.setImage(trayImage(icon));
+    tray.setTitle(dl && !trayFlash && dl.pct ? `${dl.pct}%` : '', { fontType: 'monospacedDigit' });
+  }
+  tray.setToolTip(dl ? `받냥이 · ${dl.pct ? '받는 중 ' + dl.pct + '%' : '받는 중'}` : state.needCount ? `받냥이 · 확인 필요 ${state.needCount}` : '받냥이');
+  if (!IS_MAC && mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(dl && dl.pct ? dl.pct / 100 : -1);
+}
+ipcMain.on('pop-state', (e, state) => {
+  if (!mainWin || e.sender !== mainWin.webContents) return; // 큰 창만 상태를 올릴 수 있다
+  popState = state;
+  updateTray(state);
+  if (popWin && !popWin.isDestroyed()) popWin.webContents.send('pop-state', state);
+});
+ipcMain.handle('pop-get-state', (e) => (fromPop(e) ? popState : null));
+ipcMain.on('pop-command', (e, cmd) => {
+  if (!popWin || e.sender !== popWin.webContents || !cmd) return; // 팝업만 명령을 보낼 수 있다
+  if (cmd.type === 'login') { popWin.hide(); showMain(); }
+  if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('pop-command', cmd);
+});
+const fromPop = (e) => popWin && !popWin.isDestroyed() && e.sender === popWin.webContents; // 팝업에서 온 신호만 받는다
+ipcMain.on('pop-open-main', (e, tab) => { if (!fromPop(e)) return; popWin.hide(); showMain(tab === 'gallery' ? 'gallery' : 'dl'); });
+ipcMain.on('pop-hide', (e) => { if (fromPop(e)) popWin.hide(); });
+ipcMain.on('pop-resize', (e, h) => {
+  if (!fromPop(e)) return;
+  const height = Math.max(200, Math.min(640, Math.round(Number(h) || 0)));
+  if (popWin.getSize()[1] === height) return;
+  popWin.setSize(360, height, false);
+  if (popWin.isVisible() && tray) placePopover();
 });
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 
@@ -184,8 +330,7 @@ try { OFFICIAL_EXT_ID = require('./bridge').extensionIdFromKey(require('./extens
 // 확장 연결 요청 확인창. 브라우저를 보고 있던 사용자에게 받냥이 창을 앞으로 띄워 묻는다.
 async function askPair(extensionId) {
   if (!mainWin || mainWin.isDestroyed()) return false;
-  if (mainWin.isMinimized()) mainWin.restore();
-  mainWin.show(); mainWin.focus(); mainWin.flashFrame(true);
+  showMain(); mainWin.flashFrame(true);
   const official = extensionId === OFFICIAL_EXT_ID;
   const { response } = await dialog.showMessageBox(mainWin, {
     type: official ? 'question' : 'warning',
@@ -280,6 +425,7 @@ async function installUpdate(latest) {
     if (!found || !appUpdate.isNewer(found.updateInfo.version, app.getVersion())) throw new Error('업데이트 파일을 찾지 못했어요');
     autoUpdater.on('download-progress', (p) => { if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(p.percent / 100); });
     await autoUpdater.downloadUpdate(); // 받은 파일은 latest.yml의 sha512와 맞는지 확인된다
+    quitting = true; // 창 닫기(숨기기)가 설치를 막지 않게
     autoUpdater.quitAndInstall(true, true); // 조용히 설치하고 다시 켠다
   } catch (e) {
     updating = false;
@@ -330,20 +476,37 @@ ipcMain.handle('set-task-label', (e, id, label) => {
 // 도구 상태 / [지금 모두 확인·업데이트]
 ipcMain.handle('tools-status', () => tools.snapshot());
 // 확장 설치 도우미: 크롬 확장 관리 화면을 열고 확장 폴더 주소를 복사해 주는 bat를 실행
-ipcMain.handle('open-ext-installer', () => shell.openPath(path.join(__dirname, '받냥이-확장설치.bat')));
+ipcMain.handle('open-ext-installer', async (e) => {
+  if (!IS_MAC) return shell.openPath(path.join(__dirname, '받냥이-확장설치.bat'));
+  // 맥은 회사 관리(MDM) 없이 확장을 자동 설치할 수 없어 직접 불러오는 방법을 안내한다.
+  const dir = path.join(__dirname, 'extension');
+  clipboard.writeText(dir);
+  shell.showItemInFolder(path.join(dir, 'manifest.json'));
+  await dialog.showMessageBox(BrowserWindow.fromWebContents(e.sender) || undefined, {
+    type: 'info', title: '확장 설치 (맥)', message: '크롬에서 확장을 직접 불러와 주세요',
+    detail: '1. 크롬 주소창에 chrome://extensions 를 입력해요.\n2. 오른쪽 위 [개발자 모드]를 켜요.\n3. [압축해제된 확장 프로그램을 로드합니다]를 눌러요.\n4. 방금 열린 extension 폴더를 고르세요. (폴더 주소는 복사해 두었어요)',
+    buttons: ['확인'],
+  });
+  return '';
+});
 ipcMain.handle('tools-update-all', () => tools.checkAll({ force: true }));
 
 // 설정 창
 let settingsWin = null;
-ipcMain.handle('open-settings', () => {
-  if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.focus(); return; }
+function openSettingsWin() {
+  if (popWin && !popWin.isDestroyed()) popWin.hide();
+  if (IS_MAC) { if (app.dock) app.dock.show(); app.focus({ steal: true }); }
+  if (settingsWin && !settingsWin.isDestroyed()) { settingsWin.show(); settingsWin.focus(); return; }
+  const parent = mainWin && !mainWin.isDestroyed() && mainWin.isVisible() ? mainWin : undefined; // 큰 창이 숨어 있으면 따로 띄운다
   settingsWin = new BrowserWindow({
-    width: 500, height: 760, title: '설정', parent: mainWin, resizable: true,
+    width: 500, height: 760, title: '설정', parent, resizable: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#161618' : '#f5f5f7',
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
   settingsWin.setMenuBarVisibility(false);
   settingsWin.loadFile('settings.html');
-});
+}
+ipcMain.handle('open-settings', () => openSettingsWin());
 ipcMain.handle('open-path', (e, p) => shell.showItemInFolder(p));
 const postText=require('./post-text');
 ipcMain.handle('open-post-text', (e,p)=>{
@@ -412,6 +575,7 @@ ipcMain.handle('open-login', async (e, startUrl) => {
   // 로그인 없이 그냥 닫으면 아무것도 안 바꾸도록, 열기 전 쿠키 지문을 기억해 비교한다
   const fingerprint = async () => JSON.stringify((await ses.cookies.get({})).map(c => [c.domain, c.name, c.value]).sort());
   const before = await fingerprint();
+  if (mainWin && !mainWin.isDestroyed() && !mainWin.isVisible()) showMain(); // 숨은 창의 자식 창은 안 보일 수 있다
   const win = new BrowserWindow({
     width: 1000, height: 820, title: '로그인 (로그인 후 이 창을 닫으세요)',
     parent: mainWin, webPreferences: { partition: 'persist:downcat' },
@@ -455,6 +619,7 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
   jobs[jobId] = ac;
   // 이 작업이 쓸 도구를 설치하는 중이면, 설치가 끝날 때까지 기다렸다가 받는다(그동안 취소도 가능)
   const need = toolsFor(engine.pickTool(url, mode || 'auto'));
+  if (IS_MAC && need && need.includes('ffmpeg')) need.push('ffprobe'); // 맥은 ffprobe를 따로 설치한다
   if (!tools.isReady(need)) {
     send({ type: 'waiting', line: '도구 설치가 끝나면 시작해요' });
     await Promise.race([
