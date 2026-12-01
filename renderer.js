@@ -55,8 +55,9 @@ $('instalogin').onclick = async () => {
   const label = button.textContent;
   button.disabled = true;
   button.textContent = '로그인 창 열림…';
+  let r = null;
   try {
-    const r = await window.api.openLogin(start); // 창을 닫으면 resolve
+    r = await window.api.openLogin(start); // 창을 닫으면 resolve
     if (r.ok) {
       if (r.external && confirm('직접 고른 쿠키 파일을 쓰는 중이에요.\n방금 로그인한 앱 쿠키로 바꿀까요?')) {
         await window.api.setSettings({ cookieFile: r.file });
@@ -69,6 +70,7 @@ $('instalogin').onclick = async () => {
     button.textContent = label;
     button.disabled = false;
   }
+  return r; // "로그인하고 다시"가 로그인이 실제로 됐는지 보는 데 쓴다
 };
 
 // ── 탭 ──
@@ -107,6 +109,7 @@ function buildAlbums(items) {
   const counts = {};
   for (const it of items) { const a = albumOf(it.path); if (a) counts[a] = (counts[a] || 0) + 1; }
   const names = Object.keys(counts).sort((a, b) => counts[b] - counts[a]).slice(0, 12);
+  if (galleryAlbum != null && !counts[galleryAlbum]) galleryAlbum = null; // 고른 폴더가 사라지면 전체로
   if (names.length < 2) return; // 폴더가 하나뿐이면 고를 게 없다
   for (const name of [null, ...names]) {
     const b = document.createElement('button');
@@ -289,10 +292,11 @@ function cancelTask(t) {
   else if (t.status === 'queued') { t.status = 'canceled'; if (els[t.id]) fillCard(els[t.id], t); else refreshSide(); }
 }
 async function loginThenRetry(t) {
-  if (!$('url').value.trim()) $('url').value = t.url; // 그 사이트 로그인 창을 연다
-  await $('instalogin').onclick();
-  if ($('url').value.trim() === t.url) $('url').value = '';
-  if ($('usecookie').checked) startOne(t);
+  const typed = $('url').value;
+  $('url').value = t.url; // 그 작업의 사이트 로그인 창을 연다(입력칸에 있던 글은 되돌린다)
+  let r = null;
+  try { r = await $('instalogin').onclick(); } finally { $('url').value = typed; }
+  if (r && r.ok && $('usecookie').checked) startOne(t); // 로그인이 실제로 됐을 때만 다시 받는다
 }
 let lastPublish = 0;
 function publishState(force) { // 메뉴바 팝업·아이콘이 볼 요약. 자주 오는 진행률은 0.25초에 한 번만.
@@ -308,8 +312,10 @@ function publishState(force) { // 메뉴바 팝업·아이콘이 볼 요약. 자
   const weekAgo = now - 7 * 86400000;
   const recent = taskList.filter(t => t.status === 'done' || t.status === 'partial')
     .sort((a, b) => (b._seq || 0) - (a._seq || 0));
+  // 받는 중인 작업을 앞에 둔다(대기 작업이 많아도 아이콘·팝업이 진행률을 놓치지 않게)
+  const act = taskList.filter(isActive).sort((a, b) => (a.status === 'downloading' ? 0 : 1) - (b.status === 'downloading' ? 0 : 1));
   bridge.publishState({
-    active: taskList.filter(isActive).slice(0, 3).map(pick),
+    active: act.slice(0, 3).map(pick),
     activeCount: taskList.filter(isActive).length,
     needs: taskList.filter(isNeed).slice(0, 4).map(pick),
     needCount: taskList.filter(isNeed).length,

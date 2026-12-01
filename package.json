@@ -100,7 +100,15 @@
     "dmg": {
       "title": "받냥이 ${version}",
       "artifactName": "DownCat-${version}-mac-${arch}.${ext}"
-    }
+    },
+    "protocols": [
+      {
+        "name": "받냥이",
+        "schemes": [
+          "downcat"
+        ]
+      }
+    ]
   },
   "dependencies": {
     "electron-updater": "6.8.11"

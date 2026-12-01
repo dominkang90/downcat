@@ -65,16 +65,31 @@ test('GitHub 밖 배포처: 실제 버전 주소의 .sha256으로 확인한 뒤�
   assert.ok(!fs.existsSync(path.join(bin2, 'ffmpeg')));
 });
 
-test('맥: 직접 파일 링크는 aria2 대신 yt-dlp로 받는다 (Windows는 그대로 aria2)', () => {
-  const engine = require('../engine');
-  const desc = Object.getOwnPropertyDescriptor(process, 'platform');
+test('aria2가 없을 때(맥) 기본 다운로드: 서버가 준 한글 이름으로 저장하고 같은 이름은 피한다', async () => {
+  const http = require('http');
+  const body = Buffer.alloc(200000, 7);
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/missing') { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'content-length': body.length, 'content-disposition': "attachment; filename*=UTF-8''%ED%95%9C%EA%B8%80%20%ED%8C%8C%EC%9D%BC.zip" });
+    res.end(body);
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  const base = `http://127.0.0.1:${srv.address().port}`;
+  const out = fs.mkdtempSync(path.join(os.tmpdir(), 'downcat-http-'));
+  const { httpDownload } = require('../aria2');
   try {
-    Object.defineProperty(process, 'platform', { value: 'darwin' });
-    assert.equal(engine.pickTool('https://example.com/files/setup.zip', 'auto'), 'ytdlp');
-    assert.equal(engine.pickTool('https://example.com/a.bin', 'file'), 'ytdlp');
-    Object.defineProperty(process, 'platform', { value: 'win32' });
-    assert.equal(engine.pickTool('https://example.com/files/setup.zip', 'auto'), 'aria2');
-  } finally { Object.defineProperty(process, 'platform', desc); }
+    const events = [];
+    const r1 = await httpDownload(base + '/f', out, {}, e => events.push(e));
+    assert.equal(r1.ok, true);
+    assert.equal(path.basename(r1.file), '한글 파일.zip');
+    assert.equal(fs.statSync(r1.file).size, body.length);
+    assert.ok(events.some(e => e.type === 'progress' && e.percent === 100));
+    const r2 = await httpDownload(base + '/f', out, {}, () => {});
+    assert.equal(path.basename(r2.file), '한글 파일 (1).zip');
+    const r3 = await httpDownload(base + '/missing', out, {}, () => {});
+    assert.equal(r3.ok, false); assert.match(r3.error, /404/);
+    assert.ok(!fs.readdirSync(out).some(f => f.endsWith('.part')));
+  } finally { srv.close(); }
 });
 
 // ── 큰 창 화면(renderer.js) ──

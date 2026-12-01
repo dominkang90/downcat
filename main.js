@@ -104,6 +104,8 @@ if (!app.requestSingleInstanceLock()) {
   markReady({ alreadyRunning: true });
   app.quit();
 } else app.on('second-instance', () => showMain());
+// 맥: 확장이 downcat:// 주소로 깨우면 이 이벤트가 온다(주소 내용은 읽지 않는다. Windows의 second-instance와 같은 역할).
+app.on('open-url', (e) => { e.preventDefault(); if (app.isReady()) showMain(); });
 
 // 큰 창을 닫아도 받는 중인 작업은 계속돼야 한다(작업 목록은 큰 창 화면이 관리).
 // 그래서 [닫기]는 창을 숨기기만 하고, 진짜 종료는 메뉴바/트레이 아이콘의 [종료]나 ⌘Q로 한다.
@@ -131,7 +133,7 @@ function createWindow() {
   });
   mainWin = win;
   win.on('close', (e) => {
-    if (quitting) return;
+    if (quitting || !tray) return; // 트레이를 못 만들었으면 예전처럼 닫기 = 종료(다시 찾을 길이 없으므로)
     e.preventDefault();
     win.hide();
     if (IS_MAC && app.dock) app.dock.hide();
@@ -249,6 +251,7 @@ function createPopover() {
     if (e.level === 'error') log('팝업 오류', `${e.message} (${path.basename(e.sourceId || '')}:${e.lineNumber})`);
   });
   popWin.on('blur', () => { if (!popWin.webContents.isDevToolsOpened()) popWin.hide(); });
+  popWin.on('hide', () => { popHiddenAt = Date.now(); });
   popWin.on('closed', () => { popWin = null; });
 }
 function placePopover() {
@@ -264,9 +267,12 @@ function placePopover() {
     : clamp((hasBounds ? tb.y : wa.y + wa.height) - h - 8, wa.y, wa.y + wa.height - h);
   popWin.setPosition(x, y, false);
 }
+let popHiddenAt = 0;
 async function togglePopover() {
   if (!popWin || popWin.isDestroyed()) createPopover();
   if (popWin.isVisible()) { popWin.hide(); return; }
+  // 열린 팝업에서 아이콘을 다시 누르면, 창 밖 클릭(blur)으로 먼저 닫힌다. 그때 다시 열지 않는다.
+  if (Date.now() - popHiddenAt < 300) return;
   placePopover();
   popWin.show(); popWin.focus();
   // 복사해 둔 링크가 있으면 입력창에 흐리게 제안한다(이미 받은 주소는 빼고). 클립보드는 이때 한 번만 읽는다.
@@ -299,16 +305,17 @@ ipcMain.on('pop-state', (e, state) => {
   updateTray(state);
   if (popWin && !popWin.isDestroyed()) popWin.webContents.send('pop-state', state);
 });
-ipcMain.handle('pop-get-state', () => popState);
+ipcMain.handle('pop-get-state', (e) => (fromPop(e) ? popState : null));
 ipcMain.on('pop-command', (e, cmd) => {
   if (!popWin || e.sender !== popWin.webContents || !cmd) return; // 팝업만 명령을 보낼 수 있다
   if (cmd.type === 'login') { popWin.hide(); showMain(); }
   if (mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('pop-command', cmd);
 });
-ipcMain.on('pop-open-main', (_e, tab) => { if (popWin) popWin.hide(); showMain(tab === 'gallery' ? 'gallery' : 'dl'); });
-ipcMain.on('pop-hide', () => { if (popWin) popWin.hide(); });
-ipcMain.on('pop-resize', (_e, h) => {
-  if (!popWin || popWin.isDestroyed()) return;
+const fromPop = (e) => popWin && !popWin.isDestroyed() && e.sender === popWin.webContents; // 팝업에서 온 신호만 받는다
+ipcMain.on('pop-open-main', (e, tab) => { if (!fromPop(e)) return; popWin.hide(); showMain(tab === 'gallery' ? 'gallery' : 'dl'); });
+ipcMain.on('pop-hide', (e) => { if (fromPop(e)) popWin.hide(); });
+ipcMain.on('pop-resize', (e, h) => {
+  if (!fromPop(e)) return;
   const height = Math.max(200, Math.min(640, Math.round(Number(h) || 0)));
   if (popWin.getSize()[1] === height) return;
   popWin.setSize(360, height, false);
@@ -418,6 +425,7 @@ async function installUpdate(latest) {
     if (!found || !appUpdate.isNewer(found.updateInfo.version, app.getVersion())) throw new Error('업데이트 파일을 찾지 못했어요');
     autoUpdater.on('download-progress', (p) => { if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(p.percent / 100); });
     await autoUpdater.downloadUpdate(); // 받은 파일은 latest.yml의 sha512와 맞는지 확인된다
+    quitting = true; // 창 닫기(숨기기)가 설치를 막지 않게
     autoUpdater.quitAndInstall(true, true); // 조용히 설치하고 다시 켠다
   } catch (e) {
     updating = false;

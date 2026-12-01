@@ -144,11 +144,10 @@ function pickTool(url, mode) {
   if (telegram.isTelegramUrl(url)) return 'telegram';
   if (mode === 'video') return 'ytdlp';
   if (mode === 'image') return 'gallerydl';
-  // 맥에는 공식 aria2 파일이 없어 직접 파일 링크도 yt-dlp(일반 다운로드)로 받는다.
-  const fileTool = process.platform === 'darwin' ? 'ytdlp' : 'aria2';
-  if (mode === 'file') return fileTool;                // 확장/사용자가 파일로 지정
+  // 맥에는 공식 aria2 파일이 없다. 그때는 aria2.js가 앱 자체 HTTP로 대신 받는다.
+  if (mode === 'file') return 'aria2';                 // 확장/사용자가 파일로 지정
   return isImageHost(url) ? 'gallerydl'
-    : isDirectFileUrl(url) ? fileTool                  // 직링 파일은 가속(Windows)
+    : isDirectFileUrl(url) ? 'aria2'                   // 직링 파일은 가속
     : 'ytdlp';                                         // 나머지(영상 페이지·모르는 곳)
 }
 

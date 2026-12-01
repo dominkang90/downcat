@@ -13,7 +13,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { EventEmitter } = require('events');
-const { execFile } = require('child_process');
+const { execFile, execFileSync } = require('child_process');
 const { extractFiles } = require('./zip');
 
 const HOUR = 3600 * 1000;
@@ -356,8 +356,10 @@ class ToolManager extends EventEmitter {
   _prepareExec(file) {
     if (this.platform !== 'darwin') return;
     try { fs.chmodSync(file, 0o755); } catch {}
-    execFile('xattr', ['-d', 'com.apple.quarantine', file], () => {});
-    execFile('codesign', ['-v', file], (err) => { if (err) execFile('codesign', ['--force', '-s', '-', file], () => {}); });
+    // 끝나기 전에 도구가 실행되지 않도록 차례대로(동기) 처리한다. 실패해도 설치는 계속한다.
+    const run = (cmd, args) => { try { execFileSync(cmd, args, { stdio: 'ignore', timeout: 30000 }); return true; } catch { return false; } };
+    run('xattr', ['-d', 'com.apple.quarantine', file]);
+    if (!run('codesign', ['-v', file])) run('codesign', ['--force', '-s', '-', file]);
   }
 
   // 새 파일을 제자리에 넣는다. 옛 파일은 이름을 바꿔 비켜 두고(실행 중이어도 됨) 지울 수 있으면 지운다.
@@ -443,9 +445,10 @@ function createToolManager(opts) { return new ToolManager(opts); }
 
 // 다운로드 하나가 어떤 도구를 쓰는지(자동 분배 결과 기준). yt-dlp는 고화질 병합에 ffmpeg,
 // YouTube JavaScript 실행에는 Deno, "지원 안 하는 주소" 재시도에는 gallery-dl도 기다린다.
-function toolsFor(engineTool) {
+function toolsFor(engineTool, platform = process.platform) {
   if (engineTool === 'threads' || engineTool === 'x' || engineTool === 'telegram') return []; // Electron만 있으면 됨: 다른 도구 설치를 기다리지 않는다
-  if (engineTool === 'ytdlp') return ['ytdlp', 'deno', 'ffmpeg', 'gallerydl'];
+  if (engineTool === 'ytdlp') return platform === 'darwin' // 맥은 ffprobe를 따로 설치한다
+    ? ['ytdlp', 'deno', 'ffmpeg', 'ffprobe', 'gallerydl'] : ['ytdlp', 'deno', 'ffmpeg', 'gallerydl'];
   if (engineTool === 'gallerydl') return ['gallerydl'];
   if (engineTool === 'aria2') return ['aria2'];
   return undefined; // 모름 → 전부

@@ -64,6 +64,8 @@ function runAria2(url, outDir, opts, onEvent) {
   opts = opts || {};
   onEvent = onEvent || (() => {});
   const exe = resolveAria2();
+  // 맥에는 공식 aria2 파일이 없다. 없으면 앱 자체 HTTP로 한 줄기 다운로드를 한다(가속만 빠짐).
+  if (!exe && (opts.httpFallback ?? process.platform === 'darwin') && !commandExists()) return httpDownload(url, outDir, opts, onEvent);
   if (!exe && !commandExists()) {
     const msg = 'aria2c가 없어요 — 설정에서 자동 설치하거나 bin 폴더에 aria2c.exe를 넣어주세요';
     onEvent({ type: 'error', line: msg });
@@ -96,6 +98,67 @@ function runAria2(url, outDir, opts, onEvent) {
   });
 }
 
-module.exports = { aria2Args, parseAria2Progress, runAria2 };
+// ── aria2가 없을 때(맥) 쓰는 기본 다운로드 ──
+// 서버가 알려 준 파일 이름(Content-Disposition) 또는 주소 끝 이름으로 저장한다.
+// 받는 동안은 .part로 쓰고 다 받으면 이름을 바꾼다. 같은 이름이 있으면 " (1)"을 붙인다.
+// ponytail: 쿠키 파일·속도 제한·이어받기는 지원하지 않는다(맥 직링크 기본 받기 용도).
+function fileNameFrom(url, disposition) {
+  let name = '';
+  const star = /filename\*\s*=\s*(?:UTF-8|utf-8)''([^;]+)/.exec(disposition || '');
+  const plain = /filename\s*=\s*"?([^";]+)"?/i.exec(disposition || '');
+  try { name = star ? decodeURIComponent(star[1]) : plain ? plain[1] : decodeURIComponent(new URL(url).pathname.split('/').pop() || ''); } catch {}
+  name = String(name).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').replace(/^\.+/, '').trim().slice(0, 180);
+  return name || 'download';
+}
+function uniquePath(dir, name) {
+  const ext = path.extname(name), base = name.slice(0, name.length - ext.length);
+  let p = path.join(dir, name);
+  for (let i = 1; fs.existsSync(p); i++) p = path.join(dir, `${base} (${i})${ext}`);
+  return p;
+}
+async function httpDownload(url, outDir, opts, onEvent) {
+  onEvent({ type: 'start', tool: 'aria2', url });
+  const headers = {};
+  if (opts.referer) headers.Referer = opts.referer;
+  if (opts.userAgent) headers['User-Agent'] = opts.userAgent;
+  let part = null, fd = null;
+  try {
+    const res = await fetch(url, { headers, redirect: 'follow', signal: opts.signal });
+    if (!res.ok || !res.body) throw new Error(`받기 실패 (HTTP ${res.status})`);
+    fs.mkdirSync(outDir, { recursive: true });
+    const dest = uniquePath(outDir, fileNameFrom(res.url || url, res.headers.get('content-disposition')));
+    part = dest + '.part';
+    fd = fs.openSync(part, 'w');
+    const total = Number(res.headers.get('content-length')) || 0;
+    const reader = res.body.getReader();
+    let got = 0, last = -1, t0 = Date.now();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.from(value.buffer, value.byteOffset, value.byteLength);
+      let off = 0; while (off < buf.length) off += fs.writeSync(fd, buf, off, buf.length - off);
+      got += buf.length;
+      const pct = total ? Math.floor(got * 100 / total) : null;
+      if (pct != null && pct !== last) {
+        last = pct;
+        const sec = Math.max(0.001, (Date.now() - t0) / 1000);
+        onEvent({ type: 'progress', percent: pct, speed: (got / sec / 1048576).toFixed(1) + 'MiB/s', eta: null });
+      }
+    }
+    fs.closeSync(fd); fd = null;
+    if (total && got !== total) throw new Error(`받다가 끊겼어요 (${got}/${total} 바이트)`);
+    fs.renameSync(part, dest); part = null;
+    return { ok: true, code: 0, canceled: false, file: dest };
+  } catch (e) {
+    const canceled = !!(opts.signal && opts.signal.aborted);
+    if (!canceled) onEvent({ type: 'error', line: String(e.message || e) });
+    return { ok: false, code: -1, canceled, error: canceled ? undefined : String(e.message || e) };
+  } finally {
+    if (fd != null) { try { fs.closeSync(fd); } catch {} }
+    if (part) { try { fs.rmSync(part, { force: true }); } catch {} }
+  }
+}
+
+module.exports = { aria2Args, parseAria2Progress, runAria2, httpDownload, fileNameFrom };
 
 // 📌 이 코드가 하는 일: `aria2Args`는 "aria2한테 넘길 명령 조각들"을 배열로 만든다(16조각으로 나눠 이어받기 하며 받아라). `parseAria2Progress`는 aria2가 찍는 한 줄에서 "몇 %·속도·남은시간"만 콕 뽑는다.
