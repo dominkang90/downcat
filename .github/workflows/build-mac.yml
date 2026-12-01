@@ -10,7 +10,7 @@ on:
       - 'docs/**'
 jobs:
   mac:
-    runs-on: macos-14
+    runs-on: macos-latest   # 고정 버전(macos-14 등)은 GitHub가 없애면 바로 멈춰서 최신을 쓴다
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
