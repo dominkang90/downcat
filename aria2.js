@@ -5,7 +5,9 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 
-const BIN_DIR = path.join(__dirname, 'bin');
+// 도구 폴더. 설치판은 userData/bin이므로 engine.setBinDir가 같이 바꿔 준다.
+let BIN_DIR = path.join(__dirname, 'bin');
+function setBinDir(dir) { BIN_DIR = dir; }
 
 // aria2c 실제 경로를 호출 시점에 찾는다(설치 직후에도 반영되게). 없으면 null → PATH 폴백.
 function resolveAria2() {
@@ -159,6 +161,6 @@ async function httpDownload(url, outDir, opts, onEvent) {
   }
 }
 
-module.exports = { aria2Args, parseAria2Progress, runAria2, httpDownload, fileNameFrom };
+module.exports = { setBinDir, resolveAria2, aria2Args, parseAria2Progress, runAria2, httpDownload, fileNameFrom };
 
 // 📌 이 코드가 하는 일: `aria2Args`는 "aria2한테 넘길 명령 조각들"을 배열로 만든다(16조각으로 나눠 이어받기 하며 받아라). `parseAria2Progress`는 aria2가 찍는 한 줄에서 "몇 %·속도·남은시간"만 콕 뽑는다.

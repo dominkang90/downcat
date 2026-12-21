@@ -47,7 +47,14 @@ const TASKS = path.join(DATA_DIR, 'tasks.json');
 const COOKIES_TXT = path.join(DATA_DIR, 'cookies', 'cookies.txt');
 
 function loadJson(file, fallback) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; }
+  // 메모장으로 고치면 붙는 BOM 때문에 파싱이 실패해 설정·기록이 빈 값으로 덮어써지던 문제
+  try { return JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) {
+    // 깨진 파일은 지우지 않고 옆에 옮겨 둔다(다음 저장이 덮어써도 원본은 남게)
+    try { fs.renameSync(file, `${file}.corrupt-${Date.now()}`); log('설정/기록 파일이 깨져 옮겨 둠', file, e.message); } catch {}
+    return fallback;
+  }
 }
 function saveJson(file, data) { // 임시파일에 쓰고 바꿔치기 — 쓰다 죽어도 원본이 안 깨짐
   const tmp = file + '.tmp';
@@ -111,6 +118,15 @@ app.on('open-url', (e) => { e.preventDefault(); if (app.isReady()) showMain(); }
 // 그래서 [닫기]는 창을 숨기기만 하고, 진짜 종료는 메뉴바/트레이 아이콘의 [종료]나 ⌘Q로 한다.
 let quitting = false;
 app.on('before-quit', () => { quitting = true; });
+
+// 우리 화면(file://)은 다른 주소로 바뀌면 안 된다. 링크를 설정 창·팝업에 끌어다 놓으면 그 원격 페이지가
+// preload의 window.api(설정 바꾸기·다운로드)를 그대로 쓰게 되던 문제. 로그인·숨은 창은 원격 주소라 해당 없다.
+app.on('web-contents-created', (_e, wc) => {
+  wc.on('will-navigate', (ev, url) => {
+    if (wc.getURL().startsWith('file:') && !url.startsWith('file:')) ev.preventDefault();
+  });
+  wc.setWindowOpenHandler(() => (wc.getURL().startsWith('file:') ? { action: 'deny' } : { action: 'allow' }));
+});
 function showMain(tab) {
   if (!mainWin || mainWin.isDestroyed()) createWindow();
   if (IS_MAC && app.dock) app.dock.show();
@@ -179,7 +195,7 @@ app.whenReady().then(() => {
   tools.start().catch((e) => console.error('[tools]', e)); // 없는 도구 설치 + 하루 한 번 업데이트 확인
   // 로컬 브리지: 확장이 던진 URL을 clipboard-url과 같은 방식으로 창에 넣는다.
   bridgeServer = require('./bridge').createBridgeServer({
-    token: settings.bridgeToken,
+    token: () => settings.bridgeToken, // 가져오기로 바뀌어도 바로 반영
     extVersion: (() => { try { return require('./extension/manifest.json').version; } catch { return undefined; } })(), // 확장이 낡았는지 팝업이 알 수 있게
     onJob: (job) => {
       if (!mainWin || mainWin.isDestroyed() || mainWin.webContents.isLoading()) return false; // 창이 없거나 아직 뜨는 중이면 503(확장이 다시 보낸다)
@@ -194,7 +210,7 @@ app.whenReady().then(() => {
       let ck = null;
       if (job.cookies && job.cookies.length) {
         try {
-          ck = path.join(app.getPath('temp'), `downcat-pk-${Date.now()}.txt`);
+          ck = path.join(app.getPath('temp'), `downcat-pk-${require('crypto').randomUUID()}.txt`); // 같은 밀리초 두 요청이 서로 덮어쓰지 않게
           fs.writeFileSync(ck, ['# Netscape HTTP Cookie File', ...job.cookies.map(netscapeLine)].join('\n') + '\n');
         } catch { ck = null; }
       }
@@ -406,15 +422,18 @@ ipcMain.handle('app-update', async () => {
     updatePrompted = true;
     dialog.showMessageBox(mainWin, {
       type: 'info', title: '받냥이 업데이트', message: `새 버전 ${latest}이 나왔어요`,
-      detail: '지금 업데이트하면 새 버전을 받아 설치하고 받냥이를 다시 켭니다.\n받는 중인 파일이 있으면 끝난 뒤에 눌러 주세요.',
-      buttons: ['지금 업데이트', '나중에'], defaultId: 0, cancelId: 1,
+      detail: IS_MAC ? '받는 페이지를 열어 드려요. 새 dmg를 받아 응용 프로그램 폴더에 덮어쓰면 끝나요.'
+        : '지금 업데이트하면 새 버전을 받아 설치하고 받냥이를 다시 켭니다.\n받는 중인 파일이 있으면 끝난 뒤에 눌러 주세요.',
+      buttons: [IS_MAC ? '받는 페이지 열기' : '지금 업데이트', '나중에'], defaultId: 0, cancelId: 1,
     }).then((r) => { if (r.response === 0) installUpdate(latest); });
   }
   return latest ? { latest } : null;
 });
-let updatePrompted = false, updating = false;
+let updatePrompted = false, updating = false, progressHooked = false;
 async function installUpdate(latest) {
   if (updating) return;
+  // 맥은 코드서명 인증서 없이 배포해서(ad-hoc) 자동 설치가 서명 검사에서 막힌다. 바로 받는 페이지를 연다.
+  if (IS_MAC) { shell.openExternal(appUpdate.releaseUrl(latest)); return; }
   updating = true;
   try {
     const { autoUpdater } = require('electron-updater'); // 설치판에서만 동작한다(소스 실행이면 null을 돌려준다)
@@ -423,7 +442,7 @@ async function installUpdate(latest) {
     if (process.env.DOWNCAT_UPDATE_FEED) autoUpdater.setFeedURL({ provider: 'generic', url: process.env.DOWNCAT_UPDATE_FEED }); // 배포 전 시험용
     const found = await autoUpdater.checkForUpdates();
     if (!found || !appUpdate.isNewer(found.updateInfo.version, app.getVersion())) throw new Error('업데이트 파일을 찾지 못했어요');
-    autoUpdater.on('download-progress', (p) => { if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(p.percent / 100); });
+    if (!progressHooked) progressHooked = true, autoUpdater.on('download-progress', (p) => { if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(p.percent / 100); });
     await autoUpdater.downloadUpdate(); // 받은 파일은 latest.yml의 sha512와 맞는지 확인된다
     quitting = true; // 창 닫기(숨기기)가 설치를 막지 않게
     autoUpdater.quitAndInstall(true, true); // 조용히 설치하고 다시 켠다
@@ -631,7 +650,7 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
   let jobCookieFile = null;
   if (extra && Array.isArray(extra.cookies) && extra.cookies.length) {
     try {
-      jobCookieFile = path.join(app.getPath('temp'), `downcat-ck-${jobId}.txt`);
+      jobCookieFile = path.join(app.getPath('temp'), `downcat-ck-${require('crypto').randomUUID()}.txt`); // 화면이 준 jobId를 파일 이름에 쓰지 않는다(경로 조작 방지)
       fs.writeFileSync(jobCookieFile, ['# Netscape HTTP Cookie File', ...extra.cookies.map(netscapeLine)].join('\n') + '\n');
     } catch { jobCookieFile = null; }
   }
