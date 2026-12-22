@@ -244,10 +244,13 @@ svg { display: block; flex: none; }
 .task.trashed { opacity: .72; }
 .task.trashed .statusText { color: var(--mute); }
 
-/* 사이트 아이콘: 첫 글자 칸 가운데에 흰 바탕으로. 뜨면 첫 글자는 감춘다 */
-.task .thumb img.fav, .tidycard .thumb img.fav { position: absolute; inset: 0; margin: auto; width: 56%; height: 56%; max-width: 44px; max-height: 44px; object-fit: contain; padding: 3px; border-radius: 22%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+/* 사이트 아이콘(클립포켓처럼 작게): 그림이 없으면 가운데, 그림이 있으면 오른쪽 아래 구석 표시 */
+.task .thumb img.fav, .tidycard .thumb img.fav { position: absolute; inset: 0; z-index: 1; margin: auto; width: 24px; height: 24px; object-fit: contain; padding: 2px; border-radius: 7px; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+.view-grid .task .thumb img.fav, .view-card .task .thumb img.fav, .tidycard .thumb img.fav { width: 34px; height: 34px; border-radius: 9px; padding: 3px; }
+.task .thumb img.fav.badge, .tidycard .thumb img.fav.badge { inset: auto; right: 3px; bottom: 3px; margin: 0; width: 16px; height: 16px; padding: 1.5px; border-radius: 5px; box-shadow: 0 0 0 1.5px rgba(255,255,255,.9), 0 1px 3px rgba(0,0,0,.3); }
+.view-grid .task .thumb img.fav.badge, .view-card .task .thumb img.fav.badge, .tidycard .thumb img.fav.badge { right: 6px; bottom: 6px; width: 22px; height: 22px; padding: 2px; border-radius: 6px; }
 .thumb.hasfav .mono { color: transparent; }
-.view-grid .task .thumb img.fav, .view-card .task .thumb img.fav, .tidycard .thumb img.fav { max-width: 64px; max-height: 64px; }
+.thumb.flying img.fav { display: none; }
 
 /* 메모: 제목 아래 한 줄 */
 .task .note { margin-top: 3px; font-size: 11.5px; color: var(--ink); opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

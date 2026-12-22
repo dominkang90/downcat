@@ -163,14 +163,15 @@ function monogram(t) {
   let h = 0; for (const c of name) h = (h * 31 + c.codePointAt(0)) % 360; // 같은 사이트는 늘 같은 색
   return `<span class="mono" style="--h:${h}">${letter}</span>`;
 }
-// 그림이 없으면 그 사이트의 아이콘을 사이트에서 바로 가져온다(다른 회사 서버를 거치지 않는다).
-// 큰 아이콘(apple-touch-icon) → favicon.ico → 첫 글자 순서. 아이콘이 뜨면 첫 글자는 감춘다.
-function siteIcon(t) {
+// 사이트 아이콘은 그 사이트에서 바로 가져온다(다른 회사 서버를 거치지 않는다). 큰 아이콘(apple-touch-icon) → favicon.ico 순서.
+// 그림이 있으면 오른쪽 아래 구석에 작은 표시(badge)로만 붙여 그림을 가리지 않고,
+// 그림이 없으면 가운데에 작게 두고 첫 글자를 감춘다. 아이콘도 없으면 첫 글자만 남는다.
+function siteIcon(t, badge) {
   let host = '';
   try { const u = new URL(t.url); if (u.protocol === 'https:') host = u.host; } catch {}
   if (!host) return '';
-  return `<img class="fav" alt="" src="https://${host}/apple-touch-icon.png" referrerpolicy="no-referrer" `
-    + `onload="this.parentNode.classList.add('hasfav')" `
+  return `<img class="fav${badge ? ' badge' : ''}" alt="" src="https://${host}/apple-touch-icon.png" referrerpolicy="no-referrer" `
+    + (badge ? '' : `onload="this.parentNode.classList.add('hasfav')" `)
     + `onerror="if(this.dataset.f)this.remove();else{this.dataset.f=1;this.src='https://${host}/favicon.ico'}" />`;
 }
 function thumbHtml(t) {
@@ -180,7 +181,7 @@ function thumbHtml(t) {
   const src = t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb)
     : HTTPS_IMG.test(t.thumbUrl || '') ? t.thumbUrl
     : vs && HTTPS_IMG.test(vs.thumb || '') ? vs.thumb : null;
-  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" onerror="this.remove()" />`;
+  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" onerror="this.remove()" />` + siteIcon(t, true);
   if (t.documentFile) return ICON.text;
   return monogram(t) + siteIcon(t);
 }
