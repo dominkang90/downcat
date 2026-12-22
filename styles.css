@@ -61,6 +61,19 @@ svg { display: block; flex: none; }
 .go { height: 40px; padding: 0 18px; border-radius: 20px; background: var(--accent); color: #fff; font-weight: 700; display: flex; align-items: center; gap: 6px; flex: none; transition: transform .12s, background .15s; }
 .go:hover { background: var(--accent-press); }
 .go:active { transform: scale(.97); }
+/* 담기: 받기 옆의 보조 버튼(받지 않고 링크만 남김) */
+.keep { height: 40px; padding: 0 14px; border-radius: 20px; background: var(--surface); color: var(--ink); box-shadow: inset 0 0 0 1px var(--line); font-weight: 700; display: flex; align-items: center; gap: 6px; flex: none; white-space: nowrap; transition: transform .12s, box-shadow .15s; }
+.keep:hover { box-shadow: inset 0 0 0 1px var(--mute); }
+.keep:active { transform: scale(.97); }
+.keep svg { width: 16px; height: 16px; }
+/* 작은 창으로 볼 수 있는 카드: 썸네일에 재생 표시, 누르면 작은 창 */
+.task .thumb { position: relative; }
+.task .thumb.playable { cursor: pointer; }
+.task .thumb .play { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(0,0,0,.28); color: #fff; opacity: .9; transition: opacity .15s, background .15s; }
+.task .thumb .play[hidden] { display: none; }
+.task .thumb.playable:hover .play { background: rgba(0,0,0,.45); opacity: 1; }
+.task .thumb .play svg { width: 20px; height: 20px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.5)); }
+.task.saved .statusText { color: var(--accent); }
 .go svg { width: 16px; height: 16px; }
 
 /* 옵션 줄: 받는 방식 · 썸네일 · 로그인 */

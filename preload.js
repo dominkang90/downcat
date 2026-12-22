@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld('api', {
   openLogin: (startUrl) => ipcRenderer.invoke('open-login', startUrl),
   listGallery: () => ipcRenderer.invoke('list-gallery'),
   showItem: (p) => ipcRenderer.invoke('open-path', p),
+  saveLink: (id, url) => ipcRenderer.invoke('save-link', { id, url }),
+  openPip: (items, index) => ipcRenderer.invoke('open-pip', { items, index }),
   openPostText: (p) => ipcRenderer.invoke('open-post-text', p),
   openSettings: () => ipcRenderer.invoke('open-settings'),
   openExtInstaller: () => ipcRenderer.invoke('open-ext-installer'),

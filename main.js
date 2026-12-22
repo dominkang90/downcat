@@ -527,6 +527,95 @@ function openSettingsWin() {
 }
 ipcMain.handle('open-settings', () => openSettingsWin());
 ipcMain.handle('open-path', (e, p) => shell.showItemInFolder(p));
+
+// ── 링크만 담기: 받지 않고 기록에 남기고, 제목·썸네일만 읽어 온다 ──
+ipcMain.handle('save-link', async (e, { id, url } = {}) => {
+  if (typeof id !== 'string' || !/^[\w-]{8,64}$/.test(id) || !isWebUrl(url) || url.length > 4000) return null;
+  const record = { id, url, mode: 'auto', status: 'saved', count: 0, bytes: 0, at: new Date().toISOString() };
+  const put = () => { const tasks = loadJson(TASKS, []); saveJson(TASKS, [record, ...tasks.filter(t => t.id !== id)].slice(0, 500)); };
+  put(); // 제목을 못 읽어도 링크는 남는다
+  const meta = await linkMeta.fetchMeta(url).catch(() => null);
+  if (!meta) return null;
+  const tasks = loadJson(TASKS, []);
+  const cur = tasks.find(t => t.id === id);
+  if (cur && cur.status === 'saved') { // 그새 받기를 눌렀으면 받기 기록을 덮지 않는다
+    Object.assign(cur, { title: meta.title, thumbUrl: meta.thumb, playUrl: meta.playUrl });
+    saveJson(TASKS, tasks);
+  }
+  return meta;
+});
+
+// ── 작은 창(PiP): 받지 않은 링크도, 받은 영상 파일도 항상 위에 띄워 본다 ──
+let pipWin = null, pipState = { items: [], index: 0 };
+const PIP_VIDEO = /\.(mp4|webm|mov|m4v|mkv)$/i;
+function pipItem(raw) {
+  const url = isWebUrl(raw && raw.url) ? String(raw.url) : null;
+  const playUrl = isWebUrl(raw && raw.playUrl) ? String(raw.playUrl) : null;
+  const file = raw && typeof raw.file === 'string' && PIP_VIDEO.test(raw.file) && fs.existsSync(raw.file) ? raw.file : null;
+  const title = String((raw && raw.title) || '').slice(0, 200);
+  const id = raw && typeof raw.id === 'string' ? raw.id.slice(0, 64) : null;
+  if (file) return { id, title, url, file, src: require('url').pathToFileURL(file).href, kind: 'file', vertical: false };
+  const vs = videoSourceOf(playUrl) || videoSourceOf(url);
+  if (vs) return { id, title, url, file: null, src: vs.embed({ mute: false, controls: true }), kind: vs.kind, vertical: vs.vertical, canDownload: !!(raw && raw.canDownload) };
+  return { id, title, url, file: null, src: null, kind: null, vertical: false };
+}
+const videoSourceOf = (u) => (u ? require('./video-source').videoSource(u) : null);
+function pipSession() {
+  const ses = session.fromPartition('pip');
+  if (!ses.__downcatReady) {
+    ses.__downcatReady = true;
+    // 앱 화면(file://)에 넣은 YouTube 플레이어는 출처(Referer)가 없으면 "오류 153"으로 막힌다. 출처를 붙여 준다.
+    ses.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*'] }, (d, cb) => {
+      if (!d.requestHeaders.Referer) d.requestHeaders.Referer = 'https://downcat.app/';
+      cb({ requestHeaders: d.requestHeaders });
+    });
+    ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen')); // 카메라·알림 등은 거절
+  }
+  return ses;
+}
+ipcMain.handle('open-pip', (e, { items, index } = {}) => {
+  if (!Array.isArray(items) || !items.length) return false;
+  const list = items.slice(0, 200).map(pipItem);
+  const i = Math.max(0, Math.min(list.length - 1, Number(index) || 0));
+  if (!list[i].src) return false; // 재생할 수 없는 링크면 화면이 원문을 연다
+  pipState = { items: list, index: i };
+  if (pipWin && !pipWin.isDestroyed()) { pipWin.webContents.send('pip-reload'); pipWin.showInactive(); return true; }
+  const area = screen.getPrimaryDisplay().workArea;
+  pipWin = new BrowserWindow({
+    width: 480, height: 270, minWidth: 220, minHeight: 124,
+    x: area.x + area.width - 480 - 24, y: area.y + area.height - 270 - 24, // 오른쪽 아래 모서리
+    frame: false, alwaysOnTop: true, skipTaskbar: false, resizable: true, fullscreenable: true,
+    backgroundColor: '#000000', title: '받냥이 작은 창',
+    webPreferences: { preload: path.join(__dirname, 'pip-preload.js'), session: pipSession() },
+  });
+  pipWin.setAlwaysOnTop(true, 'floating');
+  if (IS_MAC) pipWin.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  // 플레이어 안의 링크(유튜브 로고 등)는 앱 안 새 창 대신 브라우저로 연다
+  pipWin.webContents.setWindowOpenHandler(({ url }) => { if (isWebUrl(url)) shell.openExternal(url); return { action: 'deny' }; });
+  pipWin.on('closed', () => { pipWin = null; });
+  pipWin.loadFile(path.join(__dirname, 'pip.html'));
+  return true;
+});
+const fromPip = (e) => pipWin && !pipWin.isDestroyed() && e.sender === pipWin.webContents;
+ipcMain.handle('pip-get', (e) => {
+  if (!fromPip(e)) return null;
+  return { index: pipState.index, items: pipState.items.map(it => ({ title: it.title, src: it.src, kind: it.kind, vertical: it.vertical,
+    canDownload: !!it.canDownload, hasFile: !!it.file, hasUrl: !!it.url })) };
+});
+ipcMain.on('pip-act', (e, { type, index } = {}) => {
+  if (!fromPip(e)) return;
+  const it = pipState.items[Number(index)];
+  if (type === 'close') return pipWin.close();
+  if (!it) return;
+  if (type === 'open' && it.url) shell.openExternal(it.url);
+  else if (type === 'folder' && it.file) shell.showItemInFolder(it.file);
+  else if (type === 'download' && it.url && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('pop-command', it.id ? { type: 'retry', id: it.id } : { type: 'add', urls: [it.url] }); // 담아 둔 카드면 그 카드로 받는다
+});
+ipcMain.on('pip-fit', (e, vertical) => { // 세로 영상(쇼츠·틱톡)은 세로 창으로
+  if (!fromPip(e) || !vertical) return;
+  const b = pipWin.getBounds(); const w = 300, h = 533;
+  pipWin.setBounds({ x: b.x + b.width - w, y: b.y + b.height - h, width: w, height: h });
+});
 const postText=require('./post-text');
 ipcMain.handle('open-post-text', (e,p)=>{
   if(!mainWin || e.sender!==mainWin.webContents)throw new Error('앱 본문 화면에서만 열 수 있어요.');
@@ -587,6 +676,7 @@ engine.setThreadsHandler(require('./threads-browser').createThreadsHandler({ Bro
 engine.setXHandler(require('./x-browser').createXHandler({ BrowserWindow, session, userAgent: DESKTOP_UA }));
 engine.setTelegramHandler(require('./telegram-browser').createTelegramHandler({ BrowserWindow, session, userAgent: DESKTOP_UA }));
 const isWebUrl = (u) => /^https?:\/\//i.test(u || '');
+const linkMeta = require('./link-meta');
 
 ipcMain.handle('open-login', async (e, startUrl) => {
   const ses = session.fromPartition('persist:downcat');
@@ -679,8 +769,9 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
     documentFile: result.documentFile, textCount: result.textCount, mediaCount: result.mediaCount,
     error: result.error, needsLogin: !!result.needsLogin, summary: result.summary, reportFile: result.reportFile, at: new Date().toISOString() };
   const tasks = loadJson(TASKS, []);
-  tasks.unshift(record);
-  saveJson(TASKS, tasks.slice(0, 500));
+  const prev = tasks.find(t => t.id === jobId);
+  if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
+  saveJson(TASKS, [record, ...tasks.filter(t => t.id !== jobId)].slice(0, 500)); // 다시 받기가 기록을 두 줄로 만들지 않게
 
   if (settings.notify && status !== 'canceled' && Notification.isSupported()) {
     new Notification({ title: status === 'done' ? '다운로드 완료' : '다운로드 끝(일부/실패)',
