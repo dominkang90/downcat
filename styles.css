@@ -247,8 +247,6 @@ svg { display: block; flex: none; }
 /* 마우스를 올리면 미리 재생: 썸네일 자리를 그대로 덮고, 재생이 시작되면 서서히 드러난다 */
 .thumb .hoverplay { position: absolute; inset: 0; z-index: 2; width: 100%; height: 100%; border: 0; object-fit: cover; background: #000; pointer-events: none; opacity: 0; transition: opacity .25s ease; }
 .thumb .hoverplay.on { opacity: 1; }
-/* 사이트 플레이어는 위 제목줄·구석 로고가 덮이므로 조금 키워 가장자리를 잘라 낸다 */
-iframe.hoverplay { inset: -22% -22%; width: 144%; height: 144%; }
 .thumb:has(.hoverplay.on) .play, .thumb:has(.hoverplay.on) img.fav.badge { opacity: 0; transition: opacity .2s; }
 
 /* 사이트 아이콘(클립포켓처럼 작게): 그림이 없으면 가운데, 그림이 있으면 오른쪽 아래 구석 표시 */

@@ -148,7 +148,6 @@ function createWindow() {
     icon: IS_MAC ? undefined : path.join(__dirname, 'assets', 'brand', 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
-  addYoutubeReferer(win.webContents.session); // 썸네일 미리 재생
   mainWin = win;
   win.on('close', (e) => {
     if (quitting || !tray) return; // 트레이를 못 만들었으면 예전처럼 닫기 = 종료(다시 찾을 길이 없으므로)
@@ -590,7 +589,6 @@ function pipItem(raw) {
 }
 const videoSourceOf = (u) => (u ? require('./video-source').videoSource(u) : null);
 // 앱 화면(file://)에 넣은 YouTube 플레이어는 출처(Referer)가 없으면 "오류 153"으로 막힌다. 출처를 붙여 준다.
-// 작은 창과 큰 창(썸네일 미리 재생)이 같이 쓴다.
 function addYoutubeReferer(ses) {
   if (ses.__downcatYt) return;
   ses.__downcatYt = true;

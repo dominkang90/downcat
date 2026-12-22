@@ -384,7 +384,7 @@ test('다시 알림·새 버전 소식: 오래 담아 둔 링크는 하루 한 �
   assert.equal(fresh.evaluate('newsCheck(false)'), false); // 처음 설치한 사람에게는 '바뀐 점'이 없다
 });
 
-test('마우스를 올리면 미리 재생: 받은 파일은 video, 담아 둔 YouTube는 소리 없는 플레이어, 설정에서 끄면 안 튼다', async () => {
+test('마우스를 올리면 미리 재생: 받은 영상 파일만 소리 없이 틀고, 링크·mkv·설정 끔·고르기 중에는 안 튼다', async () => {
   let hover = true;
   const h = harness({ getTasks: async () => [
     { id: 'f', url: 'https://x.com/u/status/9', status: 'done', count: 1, file: 'C:\\d\\clip one.mp4' },
@@ -392,36 +392,26 @@ test('마우스를 올리면 미리 재생: 받은 파일은 video, 담아 둔 Y
     { id: 'k', url: 'https://x.com/u/status/8', status: 'done', count: 1, file: 'C:\\d\\clip.mkv' },
   ], getSettings: async () => ({ parallel: 1, hoverPlay: hover }) });
   await settle();
-  h.evaluate(`window.VideoSource = globalThis.VideoSource = { videoSource: (u) => /youtu/.test(u || '') ? { kind: 'youtube', thumb: null, embed: ({ mute, controls }) => 'https://www.youtube-nocookie.com/embed/x?mute=' + (mute ? 1 : 0) + '&controls=' + (controls ? 1 : 0) } : null }`);
-  // 받은 mp4는 내 컴퓨터 파일로, 담아 둔 YouTube는 소리 끈 플레이어로, mkv는 이 엔진에서 못 틀 수 있어 링크 쪽을 본다(X는 없음)
-  assert.equal(h.evaluate("JSON.stringify(hoverSrc(taskList.find(t => t.id === 'f')))"), JSON.stringify({ kind: 'file', src: 'file:///C:/d/clip%20one.mp4' }));
-  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'y')).src"), 'https://www.youtube-nocookie.com/embed/x?mute=1&controls=0&cc_load_policy=0&iv_load_policy=3&disablekb=1&fs=0&enablejsapi=1');
-  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'k'))"), null);
-  // 타이머를 바로 실행하게 바꿔 올려 본다
-  h.evaluate('globalThis.setTimeout = (f) => { f(); return 1; }; globalThis.clearTimeout = () => {}; render();');
-  const th = () => cardOf(h, 'https://www.youtube.com/watch?v=jNQXAC9IVRw').querySelector('.thumb');
+  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'f'))"), 'file:///C:/d/clip%20one.mp4');
+  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'y'))"), null); // 담아 둔 링크는 미리 재생 안 함
+  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'k'))"), null); // mkv는 이 엔진에서 못 틀 수 있다
+  h.evaluate('globalThis.setTimeout = (f) => { f(); return 1; }; globalThis.clearTimeout = () => {};');
+  const th = () => cardOf(h, 'https://x.com/u/status/9').querySelector('.thumb');
   th().onmouseenter(); await settle();
-  assert.equal(th().children.length, 1);
-  assert.equal(th().children[0].tagName, 'IFRAME');
-  assert.equal(th().children[0].className, 'hoverplay');
-  assert.match(th().children[0].src, /mute=1/);
-  // 떼면 사라진다(가짜 화면엔 remove가 없어 참조만 끊긴다)
+  const v = th().children[0];
+  assert.equal(v.tagName, 'VIDEO');
+  assert.equal(v.className, 'hoverplay');
+  assert.equal(v.muted, true); assert.equal(v.loop, true);
   th().onmouseleave();
   assert.equal(h.evaluate('hoverEl'), null);
-  const fth = cardOf(h, 'https://x.com/u/status/9').querySelector('.thumb');
-  fth.onmouseenter(); await settle();
-  const v = fth.children[0];
-  assert.equal(v.tagName, 'VIDEO');
-  assert.equal(v.muted, true); assert.equal(v.loop, true);
-  h.evaluate('stopHover()');
   // 설정에서 끄면 틀지 않는다
   hover = false;
-  const before = fth.children.length;
-  fth.onmouseenter(); await settle();
-  assert.equal(fth.children.length, before);
+  const before = th().children.length;
+  th().onmouseenter(); await settle();
+  assert.equal(th().children.length, before);
   // 고르기 모드에서도 틀지 않는다
   hover = true; h.evaluate('setPicking(true)');
-  const pth = cardOf(h, 'https://x.com/u/status/9').querySelector('.thumb');
+  const pth = th();
   pth.onmouseenter?.(); await settle();
   assert.equal(pth.children.length, 0);
 });

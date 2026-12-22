@@ -400,22 +400,12 @@ function mkBtn(icon, title, onclick) { // icon: ICON 이름이면 선 아이콘,
   return b;
 }
 // ── 마우스를 올리면 미리 재생: 썸네일에 0.4초 머물면 소리 없이 반복 재생하고, 떼면 멈추고 그림으로 돌아간다 ──
-// 받은 영상 파일은 내 컴퓨터에서, 담아 둔 링크는 사이트의 공식 플레이어로 튼다(인스타그램·X는 퍼 가기 재생을 막아 없음).
-// 한 번에 하나만 틀고, 설정에서 끌 수 있으며, '애니메이션 줄이기'를 켜 두면 틀지 않는다.
+// 받은 영상 파일만 내 컴퓨터에서 튼다. 담아 둔 링크는 사이트 플레이어가 처음 몇 초 제목·로고를 덮어 미리보기로 맞지 않아 뺐다
+// (눌러서 작은 창으로 보면 된다). 한 번에 하나만 틀고, 설정에서 끌 수 있으며, '애니메이션 줄이기'를 켜 두면 틀지 않는다.
 const HOVER_DELAY = 400;
 const HOVER_FILE = /\.(mp4|webm|mov|m4v)$/i;
 let hoverTimer = 0, hoverEl = null, hoverSeq = 0;
-function hoverSrc(t) {
-  if (t.file && HOVER_FILE.test(t.file)) return { kind: 'file', src: toFileUrl(t.file) };
-  const V = window.VideoSource;
-  const vs = V && (V.videoSource(t.playUrl) || V.videoSource(t.url));
-  if (!vs) return null;
-  if (vs.kind === 'file') return { kind: 'file', src: vs.embed() };
-  let src = vs.embed({ mute: true, controls: false });
-  // 미리보기에는 자막·주석·키보드 조작이 필요 없다(소리를 끄면 YouTube가 자막을 저절로 켜는 것을 막는다)
-  if (vs.kind === 'youtube') src += '&cc_load_policy=0&iv_load_policy=3&disablekb=1&fs=0&enablejsapi=1';
-  return { kind: vs.kind, src };
-}
+const hoverSrc = (t) => (t.file && HOVER_FILE.test(t.file) ? toFileUrl(t.file) : null);
 function stopHover() {
   hoverSeq++; // 기다리던 재생도 취소된다
   globalThis.clearTimeout?.(hoverTimer);
@@ -424,28 +414,17 @@ function stopHover() {
 function armHover(th, t) {
   stopHover();
   if (picking || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
-  const h = hoverSrc(t); if (!h) return;
+  const src = hoverSrc(t); if (!src) return;
   const my = hoverSeq;
   hoverTimer = globalThis.setTimeout?.(async () => {
     const s = await window.api.getSettings().catch(() => ({}));
     if (my !== hoverSeq || s.hoverPlay === false) return; // 그새 마우스를 뗐거나 설정에서 껐다
-    const el = document.createElement(h.kind === 'file' ? 'video' : 'iframe');
+    const el = document.createElement('video');
     el.className = 'hoverplay';
-    if (h.kind === 'file') { el.muted = true; el.loop = true; el.autoplay = true; el.playsInline = true; }
-    else { el.allow = 'autoplay; encrypted-media'; el.referrerPolicy = 'strict-origin-when-cross-origin'; el.tabIndex = -1; }
-    // 플레이어가 준비되기 전의 검은 화면이 보이지 않게, 재생이 시작되면 서서히 드러낸다
-    const reveal = () => el.classList?.add('on');
-    if (h.kind === 'file') el.addEventListener('playing', reveal);
-    else el.addEventListener('load', () => {
-      // 소리를 끄면 YouTube가 자막을 저절로 켠다. 플레이어가 준비될 때까지 몇 번 '자막 끄기'를 보낸다(주소 옵션으로는 안 꺼진다)
-      if (h.kind === 'youtube') for (const ms of [300, 900, 1800, 3000]) globalThis.setTimeout?.(() => {
-        try { el.contentWindow?.postMessage(JSON.stringify({ event: 'command', func: 'unloadModule', args: ['captions'] }), '*'); } catch {}
-      }, ms);
-      // 시작할 때 잠깐 뜨는 제목 막을 지나서 드러낸다
-      globalThis.setTimeout?.(reveal, h.kind === 'youtube' ? 1200 : 450);
-    });
-    if (h.kind === 'file') el.addEventListener('error', stopHover); // 이 컴퓨터에서 못 트는 형식이면 그림 그대로
-    el.src = h.src;
+    el.muted = true; el.loop = true; el.autoplay = true; el.playsInline = true;
+    el.addEventListener('playing', () => el.classList?.add('on')); // 첫 장면이 나오면 서서히 드러낸다
+    el.addEventListener('error', stopHover); // 이 컴퓨터에서 못 트는 형식이면 그림 그대로
+    el.src = src;
     th.appendChild(el); hoverEl = el;
   }, HOVER_DELAY);
 }
@@ -600,7 +579,7 @@ function revisitCheck() {
 // ── 새 버전 소식: 업데이트하면 한 번 알려 주고, 위쪽 버전 글자를 누르면 언제든 다시 본다 ──
 const NEWS = [
   { v: '0.8.0', items: [
-    '영상 썸네일에 마우스를 올리면 소리 없이 미리 재생돼요(설정에서 끌 수 있어요)',
+    '받은 영상의 썸네일에 마우스를 올리면 소리 없이 미리 재생돼요(설정에서 끌 수 있어요)',
     '기록을 지우면 아래 알림의 [되돌리기]로 바로 되살려요',
     '[고르기]로 여러 기록을 골라 한 번에 받거나 휴지통에 넣어요',
     '[정리하기]로 오래된 기록부터 한 장씩 크게 보며 정리해요',
