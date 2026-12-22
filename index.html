@@ -48,18 +48,14 @@
     <button id="updatebanner" class="toolbanner" hidden></button>
     <div id="toolbanner" class="toolbanner" hidden></div>
 
-    <div id="island" class="island" hidden></div>
-
-    <section id="needs-wrap" hidden>
-      <div class="sec" style="margin-bottom:8px"><h2>확인이 필요해요</h2></div>
-      <div id="needs" class="needs"></div>
-    </section>
 
     <section>
       <div class="sec" style="margin-bottom:8px">
         <h2>기록</h2><span class="count" id="count"></span>
+        <button id="emptytrash" class="emptytrash" hidden>휴지통 비우기</button>
         <span class="spacer"></span>
         <div class="listtools">
+          <div class="viewseg" id="viewseg" role="group" aria-label="보기 방식"></div>
           <div class="labels" id="labels"></div>
           <input id="filter" class="filter" placeholder="기록에서 찾기" aria-label="기록에서 찾기" />
           <select id="sort" title="정렬" aria-label="정렬">
@@ -70,6 +66,7 @@
           </select>
         </div>
       </div>
+      <div id="stabs" class="stabs" role="tablist" aria-label="기록 상태"></div>
       <ul id="tasks" class="tasks"></ul>
       <p id="tasks-empty" class="empty" hidden></p>
     </section>

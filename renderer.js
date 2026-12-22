@@ -30,10 +30,11 @@ const ICON = {
   image: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="m3.5 14 4-4 3 3 2-2 4 4"/></svg>',
   link: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.5 11.5a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9"/></svg>',
   text: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 5.5h10M5 9h10M5 12.5h6"/></svg>',
+  undo: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 4 8l3.5 3.5"/><path d="M4.5 8h7a4 4 0 0 1 0 8H9"/></svg>',
 };
-// 카드 제목: 받은 파일 이름(확장자 뺀)이 있으면 그걸, 없으면 주소를 보여 준다.
+// 카드 제목: 담을 때 읽어 온 페이지 제목 → 받은 파일 이름(확장자 뺀) → 주소 순으로 보여 준다.
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
-const titleOf = (t) => (t.file ? baseName(t.file).replace(/\.[^.]+$/, '') : '') || t.title || String(t.url || '').replace(/^https?:\/\/(www\.)?/, '');
+const titleOf = (t) => t.title || (t.file ? baseName(t.file).replace(/\.[^.]+$/, '') : '') || String(t.url || '').replace(/^https?:\/\/(www\.)?/, '');
 
 // ── 설정 표시(쿠키) ──
 async function refreshOutDir() { /* 하단 상태용 여지 */ }
@@ -150,13 +151,29 @@ async function renderGallery() {
 }
 
 // ── 작업 카드 ──
-function cardHtml(t) {
+// 썸네일 대체 순서: 받은 그림 → 담을 때 읽어 온 그림 → 영상 주소로 만든 그림(YouTube) → 본문 표시 → 사이트 첫 글자.
+// 그림 밑에 첫 글자를 깔아 둬서, 그림을 못 불러와도 회색 빈칸이 남지 않는다.
+const HTTPS_IMG = /^https:\/\/[^\s"<>]+$/;
+function monogram(t) {
+  const site = siteOf(t.url);
+  const name = site.split('.').slice(-2, -1)[0] || site; // m.youtube.com → youtube
+  const letter = (name.match(/[\p{L}\p{N}]/u) || ['?'])[0].toUpperCase();
+  let h = 0; for (const c of name) h = (h * 31 + c.codePointAt(0)) % 360; // 같은 사이트는 늘 같은 색
+  return `<span class="mono" style="--h:${h}">${letter}</span>`;
+}
+function thumbHtml(t) {
+  const V = window.VideoSource;
+  const vs = V && (V.videoSource(t.playUrl) || V.videoSource(t.url));
   // 옛 기록에 영상 경로가 thumb으로 들어간 경우가 있어 이미지 파일일 때만 <img>로
-  const remote = /^https:\/\/[^\s"<>]+$/.test(t.thumbUrl || '') ? t.thumbUrl : null; // 담을 때 읽어 온 그림(https만)
-  const thumb = t.thumb && IMG_RE.test(t.thumb) ? `<img src="${toFileUrl(t.thumb)}" onerror="this.remove()" />`
-    : remote ? `<img src="${remote}" referrerpolicy="no-referrer" onerror="this.remove()" />`
-    : t.status === 'saved' && !canPlay(t) ? ICON.link // 담아 둔 일반 링크는 재생 표시 대신 링크 표시
-    : (t.documentFile && !t.thumb ? ICON.text : ICON.video);
+  const src = t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb)
+    : HTTPS_IMG.test(t.thumbUrl || '') ? t.thumbUrl
+    : vs && HTTPS_IMG.test(vs.thumb || '') ? vs.thumb : null;
+  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" onerror="this.remove()" />`;
+  if (t.documentFile) return ICON.text;
+  return monogram(t);
+}
+function cardHtml(t) {
+  const thumb = thumbHtml(t);
   return `
     <div class="thumb">${thumb}<span class="play" hidden>${ICON.video}</span></div>
     <div class="info">
@@ -201,16 +218,21 @@ function fillCard(li, t) {
   // 오른쪽 버튼: 진행중=취소, 끝=폴더/다시받기
   const right = li.querySelector('.right'); right.innerHTML = '';
   // 썸네일을 누르면 작은 창으로 본다(받지 않은 링크도)
-  const playable = canPlay(t) && t.status !== 'downloading' && t.status !== 'queued';
+  const playable = canPlay(t) && !t.deletedAt && t.status !== 'downloading' && t.status !== 'queued'; // 휴지통 카드는 재생하지 않는다
   li.querySelector('.play').hidden = !playable;
   const th = li.querySelector('.thumb');
   th.classList.toggle('playable', playable);
   th.title = playable ? '작은 창으로 보기' : '';
   th.onclick = playable ? (ev) => { ev.stopPropagation(); openPreview(t); } : null;
-  if (t.status === 'saved') {
+  li.classList?.toggle('trashed', !!t.deletedAt);
+  if (t.deletedAt) { // 휴지통: 되살리거나 영구히 지운다
+    li.querySelector('.statusText').textContent = `휴지통 · ${trashLeft(t)}`;
+    right.appendChild(mkBtn('undo', '되살리기', () => restoreCard(t)));
+    right.appendChild(mkBtn('x', '영구히 지우기 (받은 파일은 남음)', () => purgeCards([t])));
+  } else if (t.status === 'saved') {
     if (playable) right.appendChild(mkBtn('video', '작은 창으로 보기', () => openPreview(t)));
     right.appendChild(mkBtn('down', '받기', () => startOne(t)));
-    right.appendChild(mkBtn('trash', '목록에서 지우기', () => removeCard(t)));
+    right.appendChild(mkBtn('trash', '휴지통으로', () => removeCard(t)));
   } else if (t.status === 'downloading') {
     right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
   } else if (t.status === 'queued') {
@@ -223,29 +245,72 @@ function fillCard(li, t) {
     if (t.documentFile && ['done', 'partial', 'canceled'].includes(t.status)) {
       right.appendChild(mkBtn('본문', t.textCount > 1 ? '첫 번째 본문 열기 (다른 본문은 폴더에서 확인)' : '본문 열기', () => openPostText(t.documentFile)));
     }
-    if (t.status !== 'done') right.appendChild(mkBtn('retry', '다시 받기', () => startOne(t)));
-    right.appendChild(mkBtn('trash', '기록 지우기 (받은 파일은 남음)', () => removeCard(t)));
+    // 예전 "확인이 필요해요" 구역의 해결 버튼을 카드에 직접 단다
+    if (t.needsLogin) right.appendChild(mkBtn('key', '로그인하고 다시', () => loginThenRetry(t)));
+    if (t.status !== 'done') right.appendChild(mkBtn('retry', t.status === 'partial' ? '빠진 것 다시' : '다시 받기', () => startOne(t)));
+    right.appendChild(mkBtn('trash', '휴지통으로 (받은 파일은 남음)', () => removeCard(t)));
   }
   refreshSide();
   // 색 라벨 점
   const ld = li.querySelector('.labeldot');
-  ld.style.background = t.label || 'transparent';
-  ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px rgba(127,127,127,.35)';
+  const paintLabel = () => { // 색이 없으면 카드에 마우스를 올렸을 때만 빈 점이 보인다
+    ld.style.background = t.label || 'transparent';
+    ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px rgba(127,127,127,.35)';
+    ld.classList?.toggle('nolabel', !t.label);
+  };
+  paintLabel();
   ld.onclick = (ev) => {
     ev.stopPropagation();
     const i = LABELS.indexOf(t.label || '');
     t.label = LABELS[(i + 1) % LABELS.length];
     window.api.setTaskLabel(t.id, t.label);
-    ld.style.background = t.label || 'transparent';
-    ld.style.boxShadow = t.label ? '0 0 0 1px rgba(0,0,0,.2)' : 'inset 0 0 0 1px rgba(127,127,127,.35)';
+    paintLabel();
     if (activeLabel != null) render();
   };
 }
 
-// 카드 하나를 목록·저장기록에서 제거 (받은 파일은 남음)
+// ── 보기 방식: 목록(한 줄씩) · 썸네일(큰 그림 격자) · 카드(그림 + 버튼 줄). 카드 내용은 같고 모양만 CSS가 바꾼다 ──
+const VIEWS = [
+  { key: 'list', name: '목록으로 보기', icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9"/><path d="M3.5 5.5h.1M3.5 10h.1M3.5 14.5h.1" stroke-width="2.4"/></svg>' },
+  { key: 'grid', name: '썸네일로 보기', icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="3.5" width="5.5" height="5.5" rx="1.2"/><rect x="11" y="3.5" width="5.5" height="5.5" rx="1.2"/><rect x="3.5" y="11" width="5.5" height="5.5" rx="1.2"/><rect x="11" y="11" width="5.5" height="5.5" rx="1.2"/></svg>' },
+  { key: 'card', name: '카드로 보기', icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round"><rect x="3.5" y="3.5" width="13" height="8" rx="1.5"/><path d="M3.5 14.5h9M3.5 17h6"/></svg>' },
+];
+let view = VIEWS.some(v => v.key === localStorage.getItem('view')) ? localStorage.getItem('view') : 'list';
+function setView(key) {
+  view = key; localStorage.setItem('view', key);
+  tasksEl.className = 'tasks view-' + key;
+  const seg = $('viewseg'); if (!seg) return;
+  seg.innerHTML = '';
+  for (const v of VIEWS) {
+    const b = document.createElement('button');
+    b.className = 'vbtn' + (view === v.key ? ' on' : '');
+    b.innerHTML = v.icon; b.title = v.name;
+    b.setAttribute?.('aria-label', v.name); b.setAttribute?.('aria-pressed', String(view === v.key));
+    b.onclick = () => setView(v.key);
+    seg.appendChild(b);
+  }
+}
+setView(view);
+
+// ── 휴지통: 지운 카드는 30일 동안 되살릴 수 있다(받은 파일은 처음부터 지우지 않는다) ──
+const TRASH_DAYS = 30;
+function trashLeft(t) {
+  const days = Math.max(0, TRASH_DAYS - Math.floor((Date.now() - t.deletedAt) / 86400000));
+  return days ? `${days}일 뒤 사라져요` : '오늘 사라져요';
+}
 function removeCard(t) {
-  taskList = taskList.filter(x => x.id !== t.id); delete els[t.id];
-  window.api.removeTask(t.id); render();
+  t.deletedAt = Date.now();
+  window.api.trashTask(t.id, true); render();
+}
+function restoreCard(t) {
+  delete t.deletedAt;
+  window.api.trashTask(t.id, false); render();
+}
+function purgeCards(list) {
+  const ids = new Set(list.map(t => t.id));
+  taskList = taskList.filter(x => !ids.has(x.id));
+  for (const id of ids) { delete els[id]; window.api.removeTask(id); }
+  render();
 }
 
 // 하단 색점: 그 색 라벨만 보기(다시 누르면 해제)
@@ -270,7 +335,7 @@ function mkBtn(icon, title, onclick) { // icon: ICON 이름이면 선 아이콘,
 }
 
 // ── 진행 섬 · 확인 필요 · 메뉴바 팝업에 상태 알리기 ──
-// 받는 중인 작업은 위쪽 검은 섬 하나로, 실패·일부 받음은 해결 버튼과 함께 "확인이 필요해요"에 모은다.
+// 상태는 목록 위 탭(받는 중·확인 필요…)과 메뉴바 팝업이 보여 준다. 휴지통에 넣은 카드는 어디에도 세지 않는다.
 const isActive = (t) => t.status === 'downloading' || t.status === 'queued';
 const isNeed = (t) => t.status === 'partial' || t.status === 'fail';
 function progressText(t) {
@@ -280,36 +345,48 @@ function progressText(t) {
   if (t._pct) return `받는 중 ${t._pct}%` + (t._speed ? ' · ' + t._speed : '');
   return t.count ? `받는 중 · ${t.count}개` : '받는 중';
 }
-function renderIsland() {
-  const el = $('island'); if (!el) return;
-  const act = taskList.filter(isActive);
-  const t = act.find(x => x.status === 'downloading') || act[0];
-  if (!t) { el.hidden = true; el.innerHTML = ''; return; }
-  el.hidden = false;
-  const more = act.length > 1 ? ` · 뒤에 ${act.length - 1}개 더` : '';
-  el.innerHTML = `<div class="th">${ICON.video}</div><div class="tt"><div class="t1"></div><div class="prog"><i class="${t._pct ? '' : 'indet'}" style="width:${t._pct || 0}%"></i></div><div class="t2 num"></div></div><button class="x" title="취소" aria-label="취소">${ICON.x}</button>`;
-  const q = (s) => el.querySelector(s);
-  q('.t1').textContent = titleOf(t);
-  q('.t2').textContent = progressText(t) + more;
-  q('.x').onclick = () => cancelTask(t);
-}
-function renderNeeds() {
-  const wrap = $('needs-wrap'), box = $('needs'); if (!wrap || !box) return;
-  const list = taskList.filter(isNeed).slice(0, 6);
-  wrap.hidden = !list.length; box.innerHTML = '';
-  for (const t of list) {
-    const d = document.createElement('div');
-    d.className = 'need ' + t.status;
-    d.innerHTML = `<div class="ic">${ICON.alert}</div><div class="tt"><div class="t1"></div><div class="t2"></div></div>`;
-    d.querySelector('.t1').textContent = titleOf(t);
-    d.querySelector('.t2').textContent = needText(t);
-    const fix = document.createElement('button');
-    fix.className = 'fix';
-    if (t.needsLogin) { fix.innerHTML = ICON.key + '로그인하고 다시'; fix.onclick = () => loginThenRetry(t); }
-    else { fix.innerHTML = ICON.retry + (t.status === 'partial' ? '빠진 것 다시' : '다시 받기'); fix.onclick = () => startOne(t); }
-    d.appendChild(fix);
-    box.appendChild(d);
+// ── 상태 탭: 카드는 목록 한 곳에만 있고, 탭은 무엇을 볼지만 정한다 ──
+const live = () => taskList.filter(t => !t.deletedAt);
+const STABS = [
+  { key: 'all', name: '전체', has: () => true },
+  { key: 'saved', name: '담아 둠', has: (t) => t.status === 'saved' },
+  { key: 'active', name: '받는 중', has: isActive },
+  { key: 'need', name: '확인 필요', has: isNeed },
+  { key: 'done', name: '받음', has: (t) => t.status === 'done' },
+  { key: 'trash', name: '휴지통', has: null }, // 휴지통은 지운 카드만
+];
+let stab = STABS.some(s => s.key === localStorage.getItem('stab')) ? localStorage.getItem('stab') : 'all';
+function tabCount(s) { return s.has ? live().filter(s.has).length : taskList.length - live().length; }
+function setTab(key) { stab = key; localStorage.setItem('stab', key); render(); }
+function renderTabs() {
+  const bar = $('stabs'); if (!bar) return;
+  bar.innerHTML = '';
+  for (const s of STABS) {
+    const n = tabCount(s);
+    if (s.key === 'trash' && !n && stab !== 'trash') continue; // 빈 휴지통은 탭도 숨긴다
+    const b = document.createElement('button');
+    b.className = 'stab' + (stab === s.key ? ' on' : '') + (s.key === 'need' && n ? ' warn' : '');
+    b.setAttribute?.('role', 'tab'); b.setAttribute?.('aria-selected', String(stab === s.key));
+    b.innerHTML = `<span></span><b class="num">${n}</b>`;
+    b.querySelector('span').textContent = s.name;
+    b.onclick = () => setTab(s.key);
+    bar.appendChild(b);
   }
+  const empty = $('emptytrash');
+  if (empty) {
+    empty.hidden = stab !== 'trash' || !tabCount(STABS.at(-1));
+    empty.onclick = () => {
+      const bin = taskList.filter(t => t.deletedAt);
+      if (bin.length && confirm(`휴지통의 기록 ${bin.length}개를 영구히 지울까요?\n받은 파일은 지우지 않아요.`)) purgeCards(bin);
+    };
+  }
+}
+// 새로 넣은 작업이 지금 탭에서 안 보이면 볼 수 있는 탭으로 옮긴다.
+// 지금은 '전체'로 옮긴다(새 작업과 다른 기록을 함께 볼 수 있게).
+function followNew(t) {
+  const s = STABS.find(x => x.key === stab);
+  if (s && s.has && s.has(t)) return; // 지금 탭에서 보이면 그대로 둔다
+  stab = 'all'; localStorage.setItem('stab', stab);
 }
 function needText(t) {
   if (t.needsLogin) return '로그인이 필요해요';
@@ -339,30 +416,34 @@ function publishState(force) { // 메뉴바 팝업·아이콘이 볼 요약. 자
     thumb: t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb) : null, file: t.file || t.documentFile || null,
     count: t.count || 0, isText: !!t.documentFile && !t.thumb });
   const weekAgo = now - 7 * 86400000;
-  const recent = taskList.filter(t => t.status === 'done' || t.status === 'partial')
+  const all = live();
+  const recent = all.filter(t => t.status === 'done' || t.status === 'partial')
     .sort((a, b) => (b._seq || 0) - (a._seq || 0));
   // 받는 중인 작업을 앞에 둔다(대기 작업이 많아도 아이콘·팝업이 진행률을 놓치지 않게)
-  const act = taskList.filter(isActive).sort((a, b) => (a.status === 'downloading' ? 0 : 1) - (b.status === 'downloading' ? 0 : 1));
+  const act = all.filter(isActive).sort((a, b) => (a.status === 'downloading' ? 0 : 1) - (b.status === 'downloading' ? 0 : 1));
   bridge.publishState({
     active: act.slice(0, 3).map(pick),
-    activeCount: taskList.filter(isActive).length,
-    needs: taskList.filter(isNeed).slice(0, 4).map(pick),
-    needCount: taskList.filter(isNeed).length,
+    activeCount: act.length,
+    needs: all.filter(isNeed).slice(0, 4).map(pick),
+    needCount: all.filter(isNeed).length,
     recent: recent.slice(0, 6).map(pick),
     week: recent.filter(t => !t.at || Date.parse(t.at) >= weekAgo).reduce((s, t) => s + (t.count || 1), 0),
   });
 }
-function refreshSide(force) { renderIsland(); renderNeeds(); publishState(force); }
+function refreshSide(force) { renderTabs(); publishState(force); }
 
 // 정렬 + 검색 반영해 목록 전체 다시 그림
 function render() {
   const q = $('filter').value.trim().toLowerCase();
   const sort = $('sort').value;
-  let list = taskList.filter(t => (!q || t.url.toLowerCase().includes(q) || String(t.title || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
+  const tab = STABS.find(s => s.key === stab) || STABS[0];
+  let list = taskList.filter(t => (tab.has ? !t.deletedAt && tab.has(t) : !!t.deletedAt)
+    && (!q || t.url.toLowerCase().includes(q) || String(t.title || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
   const rank = { downloading: 0, queued: 1, partial: 2, fail: 3, canceled: 4, saved: 5, done: 6 };
   list.sort((a, b) => sort === 'title' ? a.url.localeCompare(b.url)
     : sort === 'site' ? siteOf(a.url).localeCompare(siteOf(b.url))
     : sort === 'status' ? (rank[a.status] - rank[b.status])
+    : tab.key === 'trash' ? (b.deletedAt - a.deletedAt) // 휴지통은 방금 지운 것부터
     : (b._seq - a._seq)); // recent
   tasksEl.innerHTML = '';
   els = {}; // 화면에 있는 카드만 다시 등록 (지운 카드 참조가 안 쌓이게)
@@ -373,11 +454,13 @@ function render() {
     tasksEl.appendChild(li);
     els[t.id] = li;
   }
-  $('count').textContent = `${taskList.length}개`;
+  $('count').textContent = `${live().length}개`;
   const empty = $('tasks-empty');
   if (empty) {
     empty.hidden = !!list.length;
-    empty.textContent = taskList.length ? '찾는 기록이 없어요' : '링크를 붙여넣고 [받기]를 누르면 여기에 쌓여요. 받지 않고 [담기]만 해 두면 작은 창으로 바로 볼 수 있어요.';
+    empty.textContent = !live().length && tab.key === 'all' ? '링크를 붙여넣고 [받기]를 누르면 여기에 쌓여요. 받지 않고 [담기]만 해 두면 작은 창으로 바로 볼 수 있어요.'
+      : q || activeLabel != null ? '찾는 기록이 없어요'
+      : { saved: '담아 둔 링크가 없어요', active: '받는 중인 작업이 없어요', need: '확인할 게 없어요', done: '아직 받은 게 없어요', trash: '휴지통이 비었어요' }[tab.key] || '기록이 없어요';
   }
   refreshSide(true);
 }
@@ -445,6 +528,7 @@ function addTasks(urls, mode) {
   const tasks = urls.map((url) => ({ id: crypto.randomUUID(), url, mode, status: 'queued', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++ }));
   taskList.unshift(...tasks);
   queue.push(...tasks);
+  followNew(tasks[0]);
   render();
   pump();
 }
@@ -487,9 +571,9 @@ function keepLinks() {
   $('url').value = '';
   for (const url of urls) {
     const old = taskList.find(x => x.url === url && x.status === 'saved');
-    if (old) continue; // 이미 담아 둔 링크
+    if (old) { if (old.deletedAt) restoreCard(old); continue; } // 이미 담아 둔 링크(휴지통에 있었으면 되살린다)
     const t = { id: crypto.randomUUID(), url, mode: 'auto', status: 'saved', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++, at: new Date().toISOString() };
-    taskList.unshift(t);
+    taskList.unshift(t); followNew(t);
     window.api.saveLink(t.id, url).then((m) => {
       if (!m || t.status !== 'saved') return;
       Object.assign(t, { title: m.title || null, thumbUrl: m.thumb || null, playUrl: m.playUrl || null });
@@ -531,7 +615,7 @@ window.api.onJobEvent((ev) => {
   }
   if (ev.type === 'waiting') t._waiting = true;
   if (ev.type === 'progress') { t._waiting = false; if (ev.percent != null) { t._pct = ev.percent; t._speed = ev.speed || ''; } else if (ev.files != null) t.count = ev.files; }
-  renderIsland(); publishState();
+  publishState();
   if (!li) return;
   if (ev.type === 'waiting') { li.querySelector('.statusText').textContent = '도구 설치를 기다리는 중…'; return; }
   if (ev.type === 'progress' && ev.percent != null) {
@@ -571,7 +655,7 @@ window.api.onBridgeJob((job) => {
   const t = { id: crypto.randomUUID(), url: job.url, mode: job.mode || 'auto',
     status: 'queued', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++,
     extra: Object.keys(extra).length ? extra : null };
-  taskList.unshift(t); queue.push(t); render(); pump();
+  taskList.unshift(t); queue.push(t); followNew(t); render(); pump();
 });
 
 // 도구 설치 안내 줄: 설치·업데이트 중이거나 실패했을 때만 보인다(누르면 설정 창)
