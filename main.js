@@ -477,8 +477,24 @@ ipcMain.handle('cancel-job', (e, jobId) => {
   return false;
 });
 
-// 저장된 작업 목록(복원용)
-ipcMain.handle('get-tasks', () => loadJson(TASKS, []));
+// 저장된 작업 목록(복원용). 휴지통에서 30일 지난 기록은 이때 지운다(받은 파일은 건드리지 않는다).
+const TRASH_MS = 30 * 86400000;
+ipcMain.handle('get-tasks', () => {
+  const tasks = loadJson(TASKS, []);
+  const kept = tasks.filter(t => !(t && t.deletedAt && Date.now() - t.deletedAt > TRASH_MS));
+  if (kept.length !== tasks.length) saveJson(TASKS, kept);
+  return kept;
+});
+
+// 휴지통에 넣기·되살리기: 기록에 지운 시각만 적거나 지운다
+ipcMain.handle('trash-task', (e, id, on) => {
+  const tasks = loadJson(TASKS, []);
+  const t = tasks.find(x => x.id === id);
+  if (!t) return false;
+  if (on) t.deletedAt = Date.now(); else delete t.deletedAt;
+  saveJson(TASKS, tasks);
+  return true;
+});
 
 // 작업 기록 삭제 (카드의 🗑 버튼)
 ipcMain.handle('remove-task', (e, id) => {

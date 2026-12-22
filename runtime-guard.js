@@ -13,6 +13,7 @@
   "cancelJob",
   "setTaskLabel",
   "removeTask",
+  "trashTask",
   "getSettings",
   "download",
   "expandListing",

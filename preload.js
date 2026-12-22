@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('api', {
   getTasks: () => ipcRenderer.invoke('get-tasks'),
   setTaskLabel: (id, label) => ipcRenderer.invoke('set-task-label', id, label),
   removeTask: (id) => ipcRenderer.invoke('remove-task', id),
+  trashTask: (id, on) => ipcRenderer.invoke('trash-task', id, !!on),
   getOutDir: () => ipcRenderer.invoke('get-outdir'),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   openFolder: () => ipcRenderer.invoke('open-folder'),
