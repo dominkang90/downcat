@@ -193,6 +193,32 @@ test('썸네일 대체: 그림이 없으면 YouTube는 영상 번호로 만든 �
   assert.equal(h.evaluate("titleOf({ title: '페이지 제목', file: 'C:\\\\d\\\\abc_01.mp4', url: 'https://a.com' })"), '페이지 제목');
 });
 
+test('움직임 다듬기: 링크 복사는 실제로 복사됐을 때만 바뀌고, 진행 숫자·휴지통 탭 표시가 붙는다', async () => {
+  const h = harness({ getTasks: async () => [
+    { id: 'd', url: 'https://youtu.be/z', status: 'done', count: 1 },
+    { id: 's', url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw', status: 'saved' },
+  ] });
+  await settle();
+  const done = cardOf(h, 'https://youtu.be/z');
+  assert.ok(btnTitles(done).includes('링크 복사'));
+  assert.ok(btnTitles(cardOf(h, 'https://www.youtube.com/watch?v=jNQXAC9IVRw')).includes('링크 복사'));
+  const copy = done.querySelector('.right').children.find(b => b.title === '링크 복사');
+  // 클립보드를 못 쓰면 표시가 바뀌지 않는다
+  await copy.onclick();
+  assert.equal(copy.title, '링크 복사');
+  h.evaluate("globalThis.navigator = { clipboard: { writeText: async (u) => { globalThis.__copied = u; } } }");
+  await copy.onclick();
+  assert.equal(h.evaluate('__copied'), 'https://youtu.be/z');
+  assert.equal(copy.title, '복사됨');
+  // 받는 중 숫자: 타이머가 없는 곳에서는 바로 그 값으로 보인다
+  h.evaluate("const t = taskList.find(x => x.id === 's'); t.status = 'downloading'; render()");
+  h.cb.job({ jobId: 's', type: 'progress', percent: 40, speed: '1MB/s' });
+  assert.equal(cardOf(h, 'https://www.youtube.com/watch?v=jNQXAC9IVRw').querySelector('.statusText').textContent, '받는 중 40% · 1MB/s');
+  // 휴지통 탭은 날아갈 자리를 찾을 수 있게 따로 표시된다
+  h.evaluate("removeCard(taskList.find(t => t.id === 'd'))");
+  assert.ok(h.elements.get('stabs').children.some(b => b.className.split(' ').includes('k-trash')));
+});
+
 test('보기 방식: 목록·썸네일·카드를 고르면 목록 모양이 바뀌고 다음에 켤 때도 유지된다', async () => {
   const h = harness();
   await settle();

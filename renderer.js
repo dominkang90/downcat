@@ -30,6 +30,7 @@ const ICON = {
   image: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="m3.5 14 4-4 3 3 2-2 4 4"/></svg>',
   link: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.5 11.5a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9"/></svg>',
   text: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 5.5h10M5 9h10M5 12.5h6"/></svg>',
+  check: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>',
   undo: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 4 8l3.5 3.5"/><path d="M4.5 8h7a4 4 0 0 1 0 8H9"/></svg>',
 };
 // 카드 제목: 담을 때 읽어 온 페이지 제목 → 받은 파일 이름(확장자 뺀) → 주소 순으로 보여 준다.
@@ -200,7 +201,7 @@ function profileCountText(t) {
 function fillCard(li, t) {
   li.className = 'task ' + t.status;
   li.title = t.url;
-  li.querySelector('.title').textContent = titleOf(t);
+  markText(li.querySelector('.title'), titleOf(t), $('filter')?.value);
   const showErr = t.error && (t.status === 'fail' || (t.status === 'partial' && t.needsLogin));
   // 수집 안내와 결과 요약은 HTML이 아닌 글자로 보여 준다. 복원한 기록도 같은 표시를 쓴다.
   const status = t.status === 'downloading' && t._profile?.message
@@ -225,6 +226,10 @@ function fillCard(li, t) {
   th.title = playable ? '작은 창으로 보기' : '';
   th.onclick = playable ? (ev) => { ev.stopPropagation(); openPreview(t); } : null;
   li.classList?.toggle('trashed', !!t.deletedAt);
+  if (t._justDone) { // 방금 다 받았다: 막대가 초록으로 차고 체크가 튀어 오른 뒤 사라진다
+    delete t._justDone; li.classList?.add('justdone');
+    globalThis.setTimeout?.(() => li.classList?.remove('justdone'), 1600); // 시험 환경엔 타이머가 없을 수 있다
+  }
   if (t.deletedAt) { // 휴지통: 되살리거나 영구히 지운다
     li.querySelector('.statusText').textContent = `휴지통 · ${trashLeft(t)}`;
     right.appendChild(mkBtn('undo', '되살리기', () => restoreCard(t)));
@@ -232,6 +237,7 @@ function fillCard(li, t) {
   } else if (t.status === 'saved') {
     if (playable) right.appendChild(mkBtn('video', '작은 창으로 보기', () => openPreview(t)));
     right.appendChild(mkBtn('down', '받기', () => startOne(t)));
+    right.appendChild(copyBtn(t));
     right.appendChild(mkBtn('trash', '휴지통으로', () => removeCard(t)));
   } else if (t.status === 'downloading') {
     right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
@@ -247,6 +253,7 @@ function fillCard(li, t) {
     }
     // 예전 "확인이 필요해요" 구역의 해결 버튼을 카드에 직접 단다
     if (t.needsLogin) right.appendChild(mkBtn('key', '로그인하고 다시', () => loginThenRetry(t)));
+    right.appendChild(copyBtn(t));
     if (t.status !== 'done') right.appendChild(mkBtn('retry', t.status === 'partial' ? '빠진 것 다시' : '다시 받기', () => startOne(t)));
     right.appendChild(mkBtn('trash', '휴지통으로 (받은 파일은 남음)', () => removeCard(t)));
   }
@@ -299,8 +306,28 @@ function trashLeft(t) {
   return days ? `${days}일 뒤 사라져요` : '오늘 사라져요';
 }
 function removeCard(t) {
+  const from = els[t.id]?.querySelector?.('.thumb'); // 다시 그리기 전에 카드 그림 자리를 잡아 둔다
+  const rect = from?.getBoundingClientRect?.();
+  const ghost = rect && from.cloneNode?.(true);
   t.deletedAt = Date.now();
   window.api.trashTask(t.id, true); render();
+  flyToTrash(ghost, rect);
+}
+// 지운 카드의 그림이 '휴지통' 탭으로 날아가고, 닿으면 탭이 톡 튄다.
+function flyToTrash(ghost, rect) {
+  const bin = document.querySelector?.('.stab.k-trash');
+  if (!ghost || !rect || !bin || !ghost.animate || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const to = bin.getBoundingClientRect();
+  Object.assign(ghost.style, { position: 'fixed', left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px', margin: 0, zIndex: 50, pointerEvents: 'none' });
+  ghost.classList.add('flying');
+  document.body.appendChild(ghost);
+  const dx = to.left + to.width / 2 - (rect.left + rect.width / 2), dy = to.top + to.height / 2 - (rect.top + rect.height / 2);
+  const a = ghost.animate([
+    { transform: 'translate(0,0) scale(1) rotate(0)', opacity: 1 },
+    { transform: `translate(${dx * .55}px,${dy * .55 - 40}px) scale(.55) rotate(-8deg)`, opacity: 1, offset: .6 },
+    { transform: `translate(${dx}px,${dy}px) scale(.12) rotate(-14deg)`, opacity: .3 },
+  ], { duration: 520, easing: 'cubic-bezier(.45,0,.2,1)' });
+  a.onfinish = () => { ghost.remove(); bin.classList.remove('bump'); void bin.offsetWidth; bin.classList.add('bump'); };
 }
 function restoreCard(t) {
   delete t.deletedAt;
@@ -332,6 +359,41 @@ function mkBtn(icon, title, onclick) { // icon: ICON 이름이면 선 아이콘,
   b.title = title; b.onclick = onclick;
   if (b.setAttribute) b.setAttribute('aria-label', title);
   return b;
+}
+// 링크 복사: 누른 자리에서 아이콘이 체크로 돌고 '복사됨'으로 바뀐다(따로 알림을 띄우지 않는다).
+function copyBtn(t) {
+  const b = mkBtn('link', '링크 복사', async () => {
+    try { await navigator.clipboard.writeText(t.url); } catch { return; } // 실제로 복사됐을 때만 바뀐다
+    b.innerHTML = ICON.check; b.title = '복사됨'; b.classList.add('copied');
+    globalThis.clearTimeout?.(b._t);
+    b._t = setTimeout(() => { b.innerHTML = ICON.link; b.title = '링크 복사'; b.classList.remove('copied'); }, 1400);
+  });
+  return b;
+}
+// 찾는 말에 형광펜을 칠한다. 글자는 늘 글자로만 넣는다(주소·제목에 HTML이 섞여도 안전).
+function markText(el, text, q) {
+  el.textContent = text;
+  q = String(q || '').trim();
+  if (!q || !el.replaceChildren) return;
+  const i = text.toLowerCase().indexOf(q.toLowerCase());
+  if (i < 0) return;
+  const m = document.createElement('mark'); m.textContent = text.slice(i, i + q.length);
+  el.replaceChildren(text.slice(0, i), m, text.slice(i + q.length));
+}
+// 받는 % 숫자를 한 번에 건너뛰지 않고 부드럽게 올린다.
+function tweenPct(li, to, extra) {
+  const el = li.querySelector('.statusText');
+  const from = li._shownPct ?? to;
+  const show = (p) => { li._shownPct = p; el.textContent = `받는 중 ${Math.round(p)}%` + (extra ? ' · ' + extra : ''); };
+  if (typeof requestAnimationFrame !== 'function' || to <= from) return show(to);
+  cancelAnimationFrame(li._raf);
+  const t0 = performance.now();
+  const step = (now) => {
+    const k = Math.min(1, (now - t0) / 400);
+    show(from + (to - from) * (1 - (1 - k) ** 3));
+    if (k < 1) li._raf = requestAnimationFrame(step);
+  };
+  li._raf = requestAnimationFrame(step);
 }
 
 // ── 진행 섬 · 확인 필요 · 메뉴바 팝업에 상태 알리기 ──
@@ -365,7 +427,7 @@ function renderTabs() {
     const n = tabCount(s);
     if (s.key === 'trash' && !n && stab !== 'trash') continue; // 빈 휴지통은 탭도 숨긴다
     const b = document.createElement('button');
-    b.className = 'stab' + (stab === s.key ? ' on' : '') + (s.key === 'need' && n ? ' warn' : '');
+    b.className = 'stab k-' + s.key + (stab === s.key ? ' on' : '') + (s.key === 'need' && n ? ' warn' : '');
     b.setAttribute?.('role', 'tab'); b.setAttribute?.('aria-selected', String(stab === s.key));
     b.innerHTML = `<span></span><b class="num">${n}</b>`;
     b.querySelector('span').textContent = s.name;
@@ -509,6 +571,7 @@ async function runOne(t) {
   const r = await window.api.download(t.id, t.url, t.mode, useCookie, thumbnail, t.extra)
     .catch(() => ({ ok: false, count: 0, bytes: 0 })); // IPC까지 죽어도 카드는 실패로 마감
   t.status = r.canceled ? 'canceled' : r.ok ? 'done' : (r.count > 0 ? 'partial' : 'fail');
+  if (t.status === 'done') t._justDone = true;
   t._waiting = false; t._speed = '';
   if (!t.at) t.at = new Date().toISOString();
   t.count = r.count; t.bytes = r.bytes; t.error = r.error; t.needsLogin = !!r.needsLogin;
@@ -622,7 +685,7 @@ window.api.onJobEvent((ev) => {
     t._pct = ev.percent; li.querySelector('.bar').classList.remove('indet');
     li.querySelector('.bar').style.width = ev.percent + '%';
     const extra = [ev.speed, ev.eta && '남은 ' + ev.eta].filter(Boolean).join(' · ');
-    li.querySelector('.statusText').textContent = `받는 중 ${ev.percent}%` + (extra ? ' · ' + extra : '');
+    tweenPct(li, ev.percent, extra);
   } else if (ev.type === 'progress' && ev.files != null) {
     t.count = ev.files; li.querySelector('.cnt').textContent = fileCountText(t);
     li.querySelector('.statusText').textContent = `받는 중… ${ev.files}개`;
