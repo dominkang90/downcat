@@ -12,7 +12,10 @@ const fmtSize = (b) => !b ? '' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e
 const siteOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const toFileUrl = (p) => encodeURI('file:///' + p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/&/g, '%26'); // #·&는 encodeURI가 안 바꿔서 직접
 const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
-const STATUS_TEXT = { downloading: '받는 중…', queued: '대기 중', done: '완료', partial: '일부 받음', fail: '실패', canceled: '취소됨' };
+const STATUS_TEXT = { downloading: '받는 중…', queued: '대기 중', done: '완료', partial: '일부 받음', fail: '실패', canceled: '취소됨', saved: '담아 둠' };
+const VID_RE = /\.(mp4|webm|mov|m4v|mkv)$/i;
+// 작은 창으로 볼 수 있는가: 받은 영상 파일이 있거나, 공식 퍼 가기 플레이어가 있는 링크(YouTube·TikTok·Vimeo·영상 파일 주소)
+const canPlay = (t) => !!((t.file && VID_RE.test(t.file)) || (window.VideoSource && (VideoSource.videoSource(t.playUrl) || VideoSource.videoSource(t.url))));
 
 // 선 아이콘(이모지 대신). 디자인 시스템: 1.6~1.8px 선, 둥근 끝.
 const ICON = {
@@ -23,12 +26,14 @@ const ICON = {
   key: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="7" cy="12" r="3.3"/><path d="M9.4 9.6 16 3M13.5 5.5l2 2"/></svg>',
   alert: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10" cy="10" r="7"/><path d="M10 6.5v4M10 13.4v.1"/></svg>',
   video: '<svg viewBox="0 0 20 20" fill="currentColor"><path d="M7 5.5v9l7.5-4.5z"/></svg>',
+  down: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 3.5v10M5.5 9.5 10 14l4.5-4.5M4 16.5h12"/></svg>',
   image: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3" y="4" width="14" height="12" rx="2"/><path d="m3.5 14 4-4 3 3 2-2 4 4"/></svg>',
+  link: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.5 11.5a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9"/></svg>',
   text: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 5.5h10M5 9h10M5 12.5h6"/></svg>',
 };
 // 카드 제목: 받은 파일 이름(확장자 뺀)이 있으면 그걸, 없으면 주소를 보여 준다.
 const baseName = (p) => String(p || '').split(/[\\/]/).pop();
-const titleOf = (t) => (t.file ? baseName(t.file).replace(/\.[^.]+$/, '') : '') || String(t.url || '').replace(/^https?:\/\/(www\.)?/, '');
+const titleOf = (t) => (t.file ? baseName(t.file).replace(/\.[^.]+$/, '') : '') || t.title || String(t.url || '').replace(/^https?:\/\/(www\.)?/, '');
 
 // ── 설정 표시(쿠키) ──
 async function refreshOutDir() { /* 하단 상태용 여지 */ }
@@ -131,7 +136,15 @@ async function renderGallery() {
     tile.innerHTML = it.isText ? `<div class="vthumb">본문</div><div class="cap"></div>` : it.isVideo ? `<div class="vthumb">${ICON.video}</div><div class="cap"></div>`
       : `<img loading="lazy" src="${toFileUrl(it.path)}" onerror="this.remove()" /><div class="cap"></div>`;
     tile.querySelector('.cap').textContent = it.name;
-    tile.onclick = () => it.isText ? openPostText(it.path) : window.api.showItem(it.path);
+    tile.onclick = async () => {
+      if (it.isText) return openPostText(it.path);
+      if (it.isVideo && typeof window.api.openPip === 'function') { // 모음의 영상은 작은 창으로 넘겨 본다(없으면 예전처럼 폴더)
+        const vids = items.filter(x => x.isVideo);
+        const ok = await window.api.openPip(vids.map(x => ({ file: x.path, title: x.name.replace(/\.[^.]+$/, '') })), vids.indexOf(it)).catch(() => false);
+        if (ok) return;
+      }
+      window.api.showItem(it.path);
+    };
     grid.appendChild(tile);
   }
 }
@@ -139,9 +152,13 @@ async function renderGallery() {
 // ── 작업 카드 ──
 function cardHtml(t) {
   // 옛 기록에 영상 경로가 thumb으로 들어간 경우가 있어 이미지 파일일 때만 <img>로
-  const thumb = t.thumb && IMG_RE.test(t.thumb) ? `<img src="${toFileUrl(t.thumb)}" onerror="this.remove()" />` : (t.documentFile && !t.thumb ? ICON.text : ICON.video);
+  const remote = /^https:\/\/[^\s"<>]+$/.test(t.thumbUrl || '') ? t.thumbUrl : null; // 담을 때 읽어 온 그림(https만)
+  const thumb = t.thumb && IMG_RE.test(t.thumb) ? `<img src="${toFileUrl(t.thumb)}" onerror="this.remove()" />`
+    : remote ? `<img src="${remote}" referrerpolicy="no-referrer" onerror="this.remove()" />`
+    : t.status === 'saved' && !canPlay(t) ? ICON.link // 담아 둔 일반 링크는 재생 표시 대신 링크 표시
+    : (t.documentFile && !t.thumb ? ICON.text : ICON.video);
   return `
-    <div class="thumb">${thumb}</div>
+    <div class="thumb">${thumb}<span class="play" hidden>${ICON.video}</span></div>
     <div class="info">
       <div class="title"></div>
       <div class="sub">
@@ -183,13 +200,25 @@ function fillCard(li, t) {
   else bar.style.width = (t._pct || 0) + '%'; // 검색/필터로 다시 그려도 진행바 유지
   // 오른쪽 버튼: 진행중=취소, 끝=폴더/다시받기
   const right = li.querySelector('.right'); right.innerHTML = '';
-  if (t.status === 'downloading') {
+  // 썸네일을 누르면 작은 창으로 본다(받지 않은 링크도)
+  const playable = canPlay(t) && t.status !== 'downloading' && t.status !== 'queued';
+  li.querySelector('.play').hidden = !playable;
+  const th = li.querySelector('.thumb');
+  th.classList.toggle('playable', playable);
+  th.title = playable ? '작은 창으로 보기' : '';
+  th.onclick = playable ? (ev) => { ev.stopPropagation(); openPreview(t); } : null;
+  if (t.status === 'saved') {
+    if (playable) right.appendChild(mkBtn('video', '작은 창으로 보기', () => openPreview(t)));
+    right.appendChild(mkBtn('down', '받기', () => startOne(t)));
+    right.appendChild(mkBtn('trash', '목록에서 지우기', () => removeCard(t)));
+  } else if (t.status === 'downloading') {
     right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
   } else if (t.status === 'queued') {
     right.appendChild(mkBtn('x', '대기 취소', () => { t.status = 'canceled'; fillCard(li, t); }));
   } else {
     // 못 받은 카드에는 폴더 버튼을 두지 않는다(열어도 빈 폴더라 헷갈림)
     const f = t.status === 'fail' ? null : (t.file || t.thumb || t.documentFile);
+    if (playable && t.status !== 'fail') right.appendChild(mkBtn('video', '작은 창으로 보기', () => openPreview(t)));
     if (f) right.appendChild(mkBtn('folder', '폴더 열기', () => window.api.showItem(f)));
     if (t.documentFile && ['done', 'partial', 'canceled'].includes(t.status)) {
       right.appendChild(mkBtn('본문', t.textCount > 1 ? '첫 번째 본문 열기 (다른 본문은 폴더에서 확인)' : '본문 열기', () => openPostText(t.documentFile)));
@@ -329,8 +358,8 @@ function refreshSide(force) { renderIsland(); renderNeeds(); publishState(force)
 function render() {
   const q = $('filter').value.trim().toLowerCase();
   const sort = $('sort').value;
-  let list = taskList.filter(t => (!q || t.url.toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
-  const rank = { downloading: 0, queued: 1, partial: 2, fail: 3, canceled: 4, done: 5 };
+  let list = taskList.filter(t => (!q || t.url.toLowerCase().includes(q) || String(t.title || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
+  const rank = { downloading: 0, queued: 1, partial: 2, fail: 3, canceled: 4, saved: 5, done: 6 };
   list.sort((a, b) => sort === 'title' ? a.url.localeCompare(b.url)
     : sort === 'site' ? siteOf(a.url).localeCompare(siteOf(b.url))
     : sort === 'status' ? (rank[a.status] - rank[b.status])
@@ -348,7 +377,7 @@ function render() {
   const empty = $('tasks-empty');
   if (empty) {
     empty.hidden = !!list.length;
-    empty.textContent = taskList.length ? '찾는 기록이 없어요' : '링크를 붙여넣고 [받기]를 누르면 여기에 쌓여요. 창에 링크를 끌어다 놓아도 돼요.';
+    empty.textContent = taskList.length ? '찾는 기록이 없어요' : '링크를 붙여넣고 [받기]를 누르면 여기에 쌓여요. 받지 않고 [담기]만 해 두면 작은 창으로 바로 볼 수 있어요.';
   }
   refreshSide(true);
 }
@@ -450,6 +479,38 @@ async function start() {
   await enqueueUrls(urls, mode);
 }
 $('go').onclick = start;
+
+// ── 담기: 받지 않고 링크만 남긴다. 제목·썸네일은 앱이 읽어 온다 ──
+function keepLinks() {
+  const urls = $('url').value.split(/\s+/).map(s => s.trim()).filter(u => /^https?:\/\/\S+$/i.test(u));
+  if (!urls.length) return;
+  $('url').value = '';
+  for (const url of urls) {
+    const old = taskList.find(x => x.url === url && x.status === 'saved');
+    if (old) continue; // 이미 담아 둔 링크
+    const t = { id: crypto.randomUUID(), url, mode: 'auto', status: 'saved', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++, at: new Date().toISOString() };
+    taskList.unshift(t);
+    window.api.saveLink(t.id, url).then((m) => {
+      if (!m || t.status !== 'saved') return;
+      Object.assign(t, { title: m.title || null, thumbUrl: m.thumb || null, playUrl: m.playUrl || null });
+      const li = els[t.id]; if (li) { li.innerHTML = cardHtml(t); fillCard(li, t); }
+    }).catch(() => {});
+  }
+  render();
+}
+$('keep').onclick = keepLinks;
+
+// ── 작은 창(PiP)으로 보기: 지금 목록에서 볼 수 있는 것들을 ←/→로 넘겨 본다 ──
+function previewItem(t) {
+  return { id: t.id, url: t.url, playUrl: t.playUrl || null, file: t.file && VID_RE.test(t.file) ? t.file : null,
+    title: titleOf(t), canDownload: t.status === 'saved' };
+}
+async function openPreview(t) {
+  const visible = [...tasksEl.children].map(li => taskList.find(x => els[x.id] === li)).filter(x => x && canPlay(x) && x.status !== 'downloading' && x.status !== 'queued');
+  const list = visible.includes(t) ? visible : [t];
+  const ok = await window.api.openPip(list.map(previewItem), list.indexOf(t)).catch(() => false);
+  if (!ok) alert('이 링크는 작은 창에서 재생할 수 없어요.');
+}
 $('url').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); start(); }
 });

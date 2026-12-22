@@ -21,7 +21,9 @@
   "onBridgeJob",
   "toolsStatus",
   "onToolsChanged",
-  "getTasks"
+  "getTasks",
+  "saveLink",
+  "openPip"
 ];
   const notice = document.getElementById('runtime-notice');
   function block() {
