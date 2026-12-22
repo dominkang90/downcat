@@ -75,6 +75,7 @@ const DEFAULTS = {
   autoRemove: false,  // 완료된 작업 카드 자동 제거
   alwaysOnTop: false,
   notify: true,       // 작업 완료 알림
+  hoverPlay: true,    // 썸네일에 마우스를 올리면 소리 없이 미리 재생
 };
 let settings = Object.assign({}, DEFAULTS, loadJson(CONFIG, {}));
 // 브리지 토큰: 설치별 비밀. 첫 실행 때 만들어 config.json에 저장(gitignore됨). 확장 옵션에 붙여넣어 짝을 맞춘다.
@@ -147,6 +148,7 @@ function createWindow() {
     icon: IS_MAC ? undefined : path.join(__dirname, 'assets', 'brand', 'icon.ico'),
     webPreferences: { preload: path.join(__dirname, 'preload.js') },
   });
+  addYoutubeReferer(win.webContents.session); // 썸네일 미리 재생
   mainWin = win;
   win.on('close', (e) => {
     if (quitting || !tray) return; // 트레이를 못 만들었으면 예전처럼 닫기 = 종료(다시 찾을 길이 없으므로)
@@ -587,15 +589,21 @@ function pipItem(raw) {
   return { id, title, url, file: null, src: null, kind: null, vertical: false };
 }
 const videoSourceOf = (u) => (u ? require('./video-source').videoSource(u) : null);
+// 앱 화면(file://)에 넣은 YouTube 플레이어는 출처(Referer)가 없으면 "오류 153"으로 막힌다. 출처를 붙여 준다.
+// 작은 창과 큰 창(썸네일 미리 재생)이 같이 쓴다.
+function addYoutubeReferer(ses) {
+  if (ses.__downcatYt) return;
+  ses.__downcatYt = true;
+  ses.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*'] }, (d, cb) => {
+    if (!d.requestHeaders.Referer) d.requestHeaders.Referer = 'https://downcat.app/';
+    cb({ requestHeaders: d.requestHeaders });
+  });
+}
 function pipSession() {
   const ses = session.fromPartition('pip');
   if (!ses.__downcatReady) {
     ses.__downcatReady = true;
-    // 앱 화면(file://)에 넣은 YouTube 플레이어는 출처(Referer)가 없으면 "오류 153"으로 막힌다. 출처를 붙여 준다.
-    ses.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*'] }, (d, cb) => {
-      if (!d.requestHeaders.Referer) d.requestHeaders.Referer = 'https://downcat.app/';
-      cb({ requestHeaders: d.requestHeaders });
-    });
+    addYoutubeReferer(ses);
     ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen')); // 카메라·알림 등은 거절
   }
   return ses;
