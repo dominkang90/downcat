@@ -16,7 +16,7 @@ function ensureButton() {
   btn = el('button', { position: 'fixed', zIndex: String(Z), display: 'none', cursor: 'pointer',
     background: 'rgba(43,155,163,.95)', color: '#fff', border: 'none', borderRadius: '6px',
     padding: '5px 9px', font: '600 12px system-ui,sans-serif', boxShadow: '0 2px 8px rgba(0,0,0,.45)' }, '⬇ 받냥이');
-  btn.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); togglePanel(); });
+  btn.addEventListener('click', (e) => { if (!e.isTrusted) return; e.preventDefault(); e.stopPropagation(); togglePanel(); });
   btn.addEventListener('mouseenter', checkApp);
   document.documentElement.appendChild(btn);
 }
@@ -119,7 +119,8 @@ function row(label, sub, onClick) {
   const L = el('div', { fontWeight: '600' }, label);
   const S = el('div', { fontSize: '12px', color: '#9aa', textAlign: 'right', whiteSpace: 'nowrap' }, sub);
   r.append(L, S);
-  r.addEventListener('click', async () => {
+  r.addEventListener('click', async (e) => {
+    if (!e.isTrusted) return; // 페이지 스크립트의 .click()으로 몰래 받기를 넣지 못하게(사람이 누른 것만)
     S.textContent = '보내는 중…';
     const res = await onClick();
     if (res && res.ok) { r.style.background = 'rgba(46,125,50,.55)'; S.textContent = res.via === 'browser' ? '받는 중 ⬇' : '받냥이로 ✅'; }
@@ -139,8 +140,8 @@ function renderPanel(res, pageUrl) {
   const V = res.video || [], A = res.audio || [];
   const tabV = tabButton('영상 ' + V.length), tabA = tabButton('오디오 ' + A.length);
   tabsEl.append(tabV, tabA);
-  tabV.addEventListener('click', () => { setActive(tabV, tabA); fillVideo(V, pageUrl); });
-  tabA.addEventListener('click', () => { setActive(tabA, tabV); fillAudio(A, pageUrl); });
+  tabV.addEventListener('click', (e) => { if (!e.isTrusted) return; setActive(tabV, tabA); fillVideo(V, pageUrl); });
+  tabA.addEventListener('click', (e) => { if (!e.isTrusted) return; setActive(tabA, tabV); fillAudio(A, pageUrl); });
   setActive(tabV, tabA); fillVideo(V, pageUrl);
 }
 

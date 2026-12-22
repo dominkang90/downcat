@@ -90,11 +90,10 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   sendToDowncat(url, mode, tab);
 });
 
-// 토큰: 사용자가 옵션에 저장한 값(local) 우선, 없으면 설치기가 넣은 정책값(managed).
+// 토큰: [연결하기]로 받아 옵션에 저장한 값
 async function getToken() {
   const { token } = await chrome.storage.local.get('token');
-  if (token) return token;
-  try { const m = await chrome.storage.managed.get('bridgeToken'); return m.bridgeToken || ''; } catch { return ''; }
+  return token || '';
 }
 
 // 확장이 혼자 받는 파일은 다운로드 폴더의 "받냥이/사이트이름" 아래에 둔다. 파일 이름은 브라우저가 정한 것을 그대로 쓴다.

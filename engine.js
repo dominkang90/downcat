@@ -16,7 +16,7 @@ function setThreadsHandler(handler) { threadsHandler = handler; }
 
 // 도구 폴더. 도구 관리자(tools.js)가 실행 중에 새로 깔 수 있으니 경로는 "쓸 때마다" 찾는다.
 let BIN_DIR = path.join(__dirname, 'bin');
-function setBinDir(dir) { BIN_DIR = dir; }
+function setBinDir(dir) { BIN_DIR = dir; require('./aria2').setBinDir(dir); } // aria2도 같은 폴더를 본다(설치판은 userData/bin)
 
 // bin 안의 실행파일 찾기: Windows는 name.exe, 그 밖(테스트용 리눅스 등)은 확장자 없는 name도 본다.
 function binFile(name) {
@@ -171,6 +171,7 @@ function ytdlpArgs(url, outDir, o) {
     '--progress-template', 'DLPCT:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
     // 받은(또는 이미 있던) 파일의 최종 경로를 한 줄씩 찍게 한다 → 집계가 옆 작업과 안 섞임
     '--print', 'after_move:DCFILE:%(filepath)s', '--no-simulate',
+    '--progress', // --print는 --quiet를 켜서 진행률 줄(DLPCT)을 끈다. 다시 켠다
     '-o', path.join(outDir, '%(extractor)s', '%(uploader)s', `${prefix}%(title)s [%(id)s].%(ext)s`),
   ];
   const h = o.ytHeight ? `[height<=${o.ytHeight}]` : '';
@@ -333,6 +334,12 @@ function explainFailure(result, info) {
 async function download(url, opts, onEvent) {
   opts = opts || {};
   onEvent = onEvent || (() => {});
+  // 큰 창 입력칸은 주소 검사를 안 해서 '--exec=…' 같은 글이 도구 옵션으로 들어갈 수 있었다. 입구 하나에서 막는다.
+  if (!/^https?:\/\/\S+$/i.test(String(url || ''))) {
+    const r = { ok: false, tool: null, code: -1, count: 0, bytes: 0, thumb: null, file: null, error: 'http(s)로 시작하는 주소만 받을 수 있어요' };
+    onEvent({ type: 'done', ...r });
+    return r;
+  }
   const outDir = opts.outDir || path.join(__dirname, 'downloads');
   fs.mkdirSync(outDir, { recursive: true });
   if (pickTool(url, opts.mode || 'auto') === 'telegram') {

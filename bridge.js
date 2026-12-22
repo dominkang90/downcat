@@ -78,6 +78,12 @@ const MAX_BODY = 64 * 1024; // 본문 상한 64KB
 // onPair({extensionId, origin}) -> Promise<boolean>: [연결하기] 요청을 사용자에게 묻는다(예=true).
 // port/host는 테스트용(기본 127.0.0.1:47653). port 0이면 빈 포트를 자동으로 고른다.
 function createBridgeServer({ token, onJob, onProbe, onPair, extVersion, port = PORT, host = HOST }) {
+  // 토큰은 함수로도 받는다: 예전 데이터 가져오기로 토큰이 바뀌면 켜진 창구도 새 토큰을 쓰게
+  const curToken = () => (typeof token === 'function' ? token() : token);
+  const tokenMatches = (got) => {
+    const a = Buffer.from(String(got || '')), b = Buffer.from(String(curToken() || ''));
+    return b.length > 0 && a.length === b.length && require('crypto').timingSafeEqual(a, b);
+  };
   let pairPending = false;  // 확인창은 한 번에 하나만
   let pairCooldownUntil = 0; // 거절 직후 잠깐은 다시 못 묻게(확인창 도배 방지)
   const server = http.createServer((req, res) => {
@@ -109,7 +115,7 @@ function createBridgeServer({ token, onJob, onProbe, onPair, extVersion, port = 
       Promise.resolve()
         .then(() => onPair({ extensionId, origin }))
         .then((approved) => {
-          if (approved) send(200, { ok: true, token });
+          if (approved) send(200, { ok: true, token: curToken() });
           else { pairCooldownUntil = Date.now() + 10000; send(403, { ok: false, error: '받냥이에서 [아니요]를 눌렀어요' }); }
         })
         .catch((e) => send(500, { ok: false, error: String((e && e.message) || e) }))
@@ -119,7 +125,7 @@ function createBridgeServer({ token, onJob, onProbe, onPair, extVersion, port = 
     // POST /add(다운로드 넣기) 와 /formats(포맷 목록 조회)는 같은 보안검사·본문읽기를 공유한다.
     if (req.method === 'POST' && (req.url === '/add' || req.url === '/formats')) {
       if (origin !== undefined && !isAllowedOrigin(origin)) { send(403, { ok: false, error: 'origin 거부' }); return; }
-      if (req.headers['x-downcat-token'] !== token) { send(403, { ok: false, error: '토큰 불일치' }); return; }
+      if (!tokenMatches(req.headers['x-downcat-token'])) { send(403, { ok: false, error: '토큰 불일치' }); return; }
       const chunks = []; let size = 0; let tooBig = false;
       req.on('data', (c) => {
         size += c.length;                                  // c는 Buffer → 바이트 길이(문자 수 아님)
