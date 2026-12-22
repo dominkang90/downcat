@@ -14,6 +14,7 @@ const $ = (id) => document.getElementById(id);
   $('autoClip').checked = !!s.autoClip;
   $('alwaysOnTop').checked = !!s.alwaysOnTop;
   $('notify').checked = !!s.notify;
+  $('hoverPlay').checked = s.hoverPlay !== false;
 })();
 
 // 값 바뀌면 바로 저장
@@ -27,6 +28,7 @@ $('autoRemove').onchange = () => save({ autoRemove: $('autoRemove').checked });
 $('autoClip').onchange = () => save({ autoClip: $('autoClip').checked });
 $('alwaysOnTop').onchange = () => save({ alwaysOnTop: $('alwaysOnTop').checked });
 $('notify').onchange = () => save({ notify: $('notify').checked });
+$('hoverPlay').onchange = () => save({ hoverPlay: $('hoverPlay').checked });
 $('pick').onclick = async () => { const d = await window.api.pickFolder(); $('outdir').textContent = d; };
 
 // 다운로드 도구 상태 / [지금 모두 확인·업데이트]

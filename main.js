@@ -75,6 +75,7 @@ const DEFAULTS = {
   autoRemove: false,  // 완료된 작업 카드 자동 제거
   alwaysOnTop: false,
   notify: true,       // 작업 완료 알림
+  hoverPlay: true,    // 썸네일에 마우스를 올리면 소리 없이 미리 재생
 };
 let settings = Object.assign({}, DEFAULTS, loadJson(CONFIG, {}));
 // 브리지 토큰: 설치별 비밀. 첫 실행 때 만들어 config.json에 저장(gitignore됨). 확장 옵션에 붙여넣어 짝을 맞춘다.
@@ -508,6 +509,17 @@ ipcMain.handle('set-task-label', (e, id, label) => {
   if (t) { t.label = label; saveJson(TASKS, tasks); }
 });
 
+// 작업에 메모 저장(200자까지, 비우면 지운다)
+ipcMain.handle('set-task-note', (e, id, note) => {
+  const tasks = loadJson(TASKS, []);
+  const t = tasks.find(x => x.id === id);
+  if (!t) return false;
+  const n = String(note || '').trim().slice(0, 200);
+  if (n) t.note = n; else delete t.note;
+  saveJson(TASKS, tasks);
+  return true;
+});
+
 // 도구 상태 / [지금 모두 확인·업데이트]
 ipcMain.handle('tools-status', () => tools.snapshot());
 // 확장 설치 도우미: 크롬 확장 관리 화면을 열고 확장 폴더 주소를 복사해 주는 bat를 실행
@@ -576,15 +588,20 @@ function pipItem(raw) {
   return { id, title, url, file: null, src: null, kind: null, vertical: false };
 }
 const videoSourceOf = (u) => (u ? require('./video-source').videoSource(u) : null);
+// 앱 화면(file://)에 넣은 YouTube 플레이어는 출처(Referer)가 없으면 "오류 153"으로 막힌다. 출처를 붙여 준다.
+function addYoutubeReferer(ses) {
+  if (ses.__downcatYt) return;
+  ses.__downcatYt = true;
+  ses.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*'] }, (d, cb) => {
+    if (!d.requestHeaders.Referer) d.requestHeaders.Referer = 'https://downcat.app/';
+    cb({ requestHeaders: d.requestHeaders });
+  });
+}
 function pipSession() {
   const ses = session.fromPartition('pip');
   if (!ses.__downcatReady) {
     ses.__downcatReady = true;
-    // 앱 화면(file://)에 넣은 YouTube 플레이어는 출처(Referer)가 없으면 "오류 153"으로 막힌다. 출처를 붙여 준다.
-    ses.webRequest.onBeforeSendHeaders({ urls: ['https://www.youtube-nocookie.com/*'] }, (d, cb) => {
-      if (!d.requestHeaders.Referer) d.requestHeaders.Referer = 'https://downcat.app/';
-      cb({ requestHeaders: d.requestHeaders });
-    });
+    addYoutubeReferer(ses);
     ses.setPermissionRequestHandler((_wc, perm, cb) => cb(perm === 'fullscreen')); // 카메라·알림 등은 거절
   }
   return ses;
@@ -786,7 +803,7 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
     error: result.error, needsLogin: !!result.needsLogin, summary: result.summary, reportFile: result.reportFile, at: new Date().toISOString() };
   const tasks = loadJson(TASKS, []);
   const prev = tasks.find(t => t.id === jobId);
-  if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
+  if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
   saveJson(TASKS, [record, ...tasks.filter(t => t.id !== jobId)].slice(0, 500)); // 다시 받기가 기록을 두 줄로 만들지 않게
 
   if (settings.notify && status !== 'canceled' && Notification.isSupported()) {

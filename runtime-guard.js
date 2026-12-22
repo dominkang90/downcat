@@ -12,6 +12,7 @@
   "openPostText",
   "cancelJob",
   "setTaskLabel",
+  "setTaskNote",
   "removeTask",
   "trashTask",
   "getSettings",

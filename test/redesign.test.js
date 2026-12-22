@@ -111,10 +111,10 @@ function harness(overrides = {}) {
     getSettings: async () => ({ parallel: 1 }), setSettings() {}, getCookieFile: async () => '', getTasks: async () => [],
     toolsStatus: async () => [], onToolsChanged() {}, onJobEvent: f => { cb.job = f; }, onClipboardUrl() {}, onBridgeJob() {},
     download: () => new Promise(() => {}), publishState: s => published.push(s), onPopCommand: f => { cb.pop = f; },
-    trashTask: (id, on) => calls.push(['trash', id, on]), removeTask: id => calls.push(['remove', id]), ...overrides,
+    trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: id => calls.push(['remove', id]), ...overrides,
   };
   const context = vm.createContext({ window: { api }, document: { getElementById: id => elements.get(id), createElement: t => new Element(t), addEventListener() {} },
-    URL, console, setTimeout() {}, localStorage: { getItem: () => null, setItem() {} }, crypto: { randomUUID: () => 'new' }, alert() {}, confirm: () => false });
+    URL, console, setTimeout() {}, localStorage: (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)) }; })(), crypto: { randomUUID: () => 'new' }, alert() {}, confirm: () => false });
   vm.runInContext(fs.readFileSync(path.join(root, 'renderer.js'), 'utf8'), context);
   return { elements, published, cb, calls, evaluate: s => vm.runInContext(s, context) };
 }
@@ -181,14 +181,18 @@ test('썸네일 대체: 그림이 없으면 YouTube는 영상 번호로 만든 �
   const yt = h.evaluate("thumbHtml({ url: 'https://www.youtube.com/watch?v=z', status: 'downloading' })");
   assert.match(yt, /<img src="https:\/\/i\.ytimg\.com\/vi\/z\/hqdefault\.jpg"/);
   assert.match(yt, /class="mono"[^>]*>Y</); // 그림 밑에 첫 글자를 깔아 둔다
+  assert.match(yt, /<img class="fav badge"[^>]*src="https:\/\/www\.youtube\.com\/apple-touch-icon\.png"/); // 그림이 있으면 사이트 표시는 구석에 작게
+  assert.doesNotMatch(yt, /fav badge[^>]*onload/); // 구석 표시는 첫 글자를 감추지 않는다
   const th = h.evaluate("thumbHtml({ url: 'https://www.threads.com/@a/post/1', status: 'fail' })");
-  assert.doesNotMatch(th, /<img/);
-  assert.match(th, />T<\/span>$/);
+  assert.doesNotMatch(th, /<img (?!class="fav")/); // 썸네일 그림은 없고
+  assert.match(th, />T<\/span><img class="fav"[^>]*src="https:\/\/www\.threads\.com\/apple-touch-icon\.png"/); // 첫 글자 위에 그 사이트의 아이콘
+  assert.match(th, /favicon\.ico/); // 큰 아이콘이 없으면 favicon.ico
+  assert.doesNotMatch(h.evaluate("thumbHtml({ url: 'http://a.com/x' })"), /<img/); // https가 아니면 아이콘도 부르지 않는다
   // 같은 사이트는 늘 같은 색
   assert.equal(h.evaluate("monogram({ url: 'https://m.threads.com/x' })"), h.evaluate("monogram({ url: 'https://www.threads.com/y' })"));
   // http 그림 주소나 따옴표가 든 주소는 쓰지 않는다
-  assert.doesNotMatch(h.evaluate(`thumbHtml({ url: 'https://a.com', thumbUrl: 'http://a.com/x.jpg' })`), /<img/);
-  assert.doesNotMatch(h.evaluate(`thumbHtml({ url: 'https://a.com', thumbUrl: 'https://a.com/x".jpg' })`), /<img/);
+  assert.doesNotMatch(h.evaluate(`thumbHtml({ url: 'https://a.com', thumbUrl: 'http://a.com/x.jpg' })`), /<img (?!class="fav")/);
+  assert.doesNotMatch(h.evaluate(`thumbHtml({ url: 'https://a.com', thumbUrl: 'https://a.com/x".jpg' })`), /<img (?!class="fav")/);
   // 제목은 페이지 제목이 파일 이름보다 먼저
   assert.equal(h.evaluate("titleOf({ title: '페이지 제목', file: 'C:\\\\d\\\\abc_01.mp4', url: 'https://a.com' })"), '페이지 제목');
 });
@@ -249,4 +253,165 @@ test('팝업 명령: 팝업에서 넣은 링크가 큰 창 대기열로 들어�
   const last = h.published.at(-1);
   assert.equal(last.activeCount, 1);
   assert.equal(last.active[0].pct, 42);
+});
+
+// ── 0.8.0: 클립포켓에서 가져온 것 ──
+const DAY = 86400000;
+const ago = (d) => new Date(Date.now() - d * DAY).toISOString();
+const toastOf = (h) => { const el = h.elements.get('toast'); return { hidden: el.hidden, text: el.children[0]?.textContent, btn: el.children[1] }; };
+const bulkOf = (h) => h.elements.get('bulkbar').children;
+const twoOld = () => [
+  { id: 'a', url: 'https://example.com/old', status: 'saved', title: '오래 담은 글', at: ago(10) },
+  { id: 'b', url: 'https://x.com/u/status/1', status: 'fail', at: ago(3) },
+  { id: 'c', url: 'https://youtu.be/z', status: 'done', count: 1, at: ago(1) },
+];
+
+test('되돌리기 알림: 휴지통에 넣으면 알림이 뜨고, [되돌리기]로 바로 되살린다', async () => {
+  const h = harness({ getTasks: async () => twoOld() });
+  await settle();
+  h.evaluate("removeCard(taskList.find(t => t.id === 'b'))");
+  const t = toastOf(h);
+  assert.equal(t.hidden, false);
+  assert.equal(t.text, '휴지통으로 옮겼어요');
+  assert.equal(t.btn.textContent, '되돌리기');
+  t.btn.onclick();
+  assert.equal(h.evaluate("taskList.find(t => t.id === 'b').deletedAt"), undefined);
+  assert.equal(h.elements.get('toast').hidden, true);
+  assert.equal(JSON.stringify(h.calls.slice(-2)), JSON.stringify([['trash', 'b', true], ['trash', 'b', false]]));
+  // 설정의 '완료 자동 제거'는 알림 없이 지운다
+  h.elements.get('toast').hidden = true;
+  h.evaluate("removeCard(taskList.find(t => t.id === 'c'), true)");
+  assert.equal(h.elements.get('toast').hidden, true);
+});
+
+test('고르기: 카드를 눌러 여러 개 고르고 한 번에 받거나 휴지통에 넣으며, 한꺼번에 되돌린다', async () => {
+  const started = [];
+  const h = harness({ getTasks: async () => twoOld(), download: (id) => { started.push(id); return new Promise(() => {}); } });
+  await settle();
+  assert.equal(h.elements.get('bulkbar').hidden, true);
+  h.evaluate('setPicking(true)');
+  assert.equal(h.elements.get('bulkbar').hidden, false);
+  assert.match(h.elements.get('tasks').className, /picking/);
+  assert.equal(h.elements.get('pickbtn').textContent, '고르기 끝');
+  cardOf(h, 'https://example.com/old').onclick();
+  cardOf(h, 'https://x.com/u/status/1').onclick();
+  cardOf(h, 'https://youtu.be/z').onclick();
+  cardOf(h, 'https://youtu.be/z').onclick(); // 다시 누르면 풀린다
+  assert.equal(bulkOf(h)[0].textContent, '2개 고름');
+  const get = bulkOf(h).find(b => b.textContent.startsWith('받기'));
+  assert.equal(get.textContent, '받기 2'); // 담아 둔 것과 실패한 것은 받을 수 있다
+  bulkOf(h).find(b => b.textContent === '휴지통으로').onclick();
+  assert.equal(h.evaluate('live().length'), 1);
+  assert.equal(toastOf(h).text, '2개를 휴지통으로 옮겼어요');
+  toastOf(h).btn.onclick();
+  assert.equal(h.evaluate('live().length'), 3);
+  // 보이는 것 모두 → 받기
+  bulkOf(h).find(b => b.textContent === '보이는 것 모두').onclick();
+  assert.equal(bulkOf(h)[0].textContent, '3개 고름');
+  bulkOf(h).find(b => b.textContent.startsWith('받기')).onclick();
+  await settle(); await settle();
+  assert.equal(started.length, 1); // 동시에 1개만 받고 나머지는 대기
+  assert.equal(h.evaluate("taskList.filter(t => t.status === 'queued' || t.status === 'downloading').length"), 2); // 받음은 다시 받지 않는다
+  h.evaluate('setPicking(false)');
+  assert.equal(h.elements.get('bulkbar').hidden, true);
+  assert.doesNotMatch(h.elements.get('tasks').className, /picking/);
+});
+
+test('메모: 그 자리에서 달고 Esc는 취소하며, 메모로도 찾는다', async () => {
+  const h = harness({ getTasks: async () => twoOld() });
+  await settle();
+  assert.ok(btnTitles(cardOf(h, 'https://youtu.be/z')).includes('메모 달기'));
+  const ed = h.evaluate("editNote(els.c, taskList.find(t => t.id === 'c'))");
+  ed.input.value = '  편집에 쓸 것  ';
+  ed.input.onkeydown({ key: 'Enter' });
+  assert.equal(JSON.stringify(h.calls.at(-1)), JSON.stringify(['note', 'c', '편집에 쓸 것']));
+  assert.equal(cardOf(h, 'https://youtu.be/z').querySelector('.note').textContent, '편집에 쓸 것');
+  assert.ok(btnTitles(cardOf(h, 'https://youtu.be/z')).includes('메모 고치기'));
+  const n = h.calls.length;
+  const ed2 = h.evaluate("editNote(els.c, taskList.find(t => t.id === 'c'))");
+  ed2.input.value = '지울 뻔'; ed2.input.onkeydown({ key: 'Escape' }); ed2.input.onblur();
+  assert.equal(h.calls.length, n); // 취소는 저장하지 않는다(뒤따른 blur도)
+  h.elements.get('filter').value = '편집';
+  h.evaluate('render()');
+  assert.equal(h.elements.get('tasks').children.map(li => li.title).join(), 'https://youtu.be/z');
+});
+
+test('정리하기: 오래된 것부터 한 장씩 보여 주고, 끝나면 휴지통에 넣은 것을 되돌릴 수 있다', async () => {
+  const h = harness({ getTasks: async () => twoOld() });
+  await settle();
+  h.elements.get('tidybtn').onclick();
+  assert.equal(h.elements.get('tidy-step').textContent, '1 / 3');
+  assert.equal(h.elements.get('tidy-card').querySelector('.tt').textContent, '오래 담은 글');
+  assert.match(h.elements.get('tidy-card').querySelector('.meta').textContent, /example\.com · 담아 둠 · 10일 전에 넣음/);
+  assert.equal(h.elements.get('tidy-get').hidden, false); // 담아 둔 링크는 받을 수 있다
+  h.elements.get('tidy-trash').onclick();
+  assert.equal(h.elements.get('tidy-step').textContent, '2 / 3');
+  h.elements.get('tidy-keep').onclick();
+  assert.equal(h.elements.get('tidy-get').hidden, true); // 받은 기록에는 받기가 없다
+  h.elements.get('tidy-keep').onclick(); // 마지막 장을 넘기면 닫힌다
+  assert.equal(toastOf(h).text, '1개를 휴지통으로 옮겼어요');
+  assert.equal(h.evaluate('live().length'), 2);
+  toastOf(h).btn.onclick();
+  assert.equal(h.evaluate('live().length'), 3);
+  // 휴지통 탭에서는 정리하기를 감춘다
+  h.evaluate("removeCard(taskList[0])"); h.evaluate("setTab('trash')");
+  assert.equal(h.elements.get('tidybtn').hidden, true);
+});
+
+test('다시 알림·새 버전 소식: 오래 담아 둔 링크는 하루 한 번, 소식은 업데이트한 사람에게만 한 번', async () => {
+  const h = harness({ getTasks: async () => twoOld() });
+  await settle();
+  // 시험 화면에는 버전 글자가 없어 시작할 때 소식은 건너뛰고 다시 알림이 떴다
+  assert.equal(toastOf(h).text, '담아 두고 7일 넘게 안 받은 링크가 1개 있어요');
+  assert.equal(h.evaluate('revisitCheck()'), false); // 오늘은 이미 알렸다
+  toastOf(h).btn.onclick();
+  assert.equal(h.elements.get('tidy-title').textContent, '다시 보기');
+  assert.equal(h.elements.get('tidy-step').textContent, '1 / 1');
+  h.evaluate('closeTidy()');
+  // 소식
+  h.elements.get('app-version').textContent = 'v0.8.0';
+  assert.equal(h.evaluate('newsCheck(true)'), true);
+  assert.equal(toastOf(h).text, 'v0.8.0로 업데이트됐어요');
+  assert.equal(h.evaluate('newsCheck(true)'), false); // 한 번만
+  toastOf(h).btn.onclick();
+  assert.equal(h.elements.get('news-list').children.map(s => s.children[0].textContent).join(), 'v0.8.0,v0.7.0');
+  h.elements.get('app-version').textContent = 'v0.7.0'; // 아직 안 나온 버전 소식은 보이지 않는다
+  h.elements.get('app-version').onclick();
+  assert.equal(h.elements.get('news-list').children.map(s => s.children[0].textContent).join(), 'v0.7.0');
+  const fresh = harness();
+  await settle();
+  fresh.elements.get('app-version').textContent = 'v0.8.0';
+  assert.equal(fresh.evaluate('newsCheck(false)'), false); // 처음 설치한 사람에게는 '바뀐 점'이 없다
+});
+
+test('마우스를 올리면 미리 재생: 받은 영상 파일만 소리 없이 틀고, 링크·mkv·설정 끔·고르기 중에는 안 튼다', async () => {
+  let hover = true;
+  const h = harness({ getTasks: async () => [
+    { id: 'f', url: 'https://x.com/u/status/9', status: 'done', count: 1, file: 'C:\\d\\clip one.mp4' },
+    { id: 'y', url: 'https://www.youtube.com/watch?v=jNQXAC9IVRw', status: 'saved', title: '동물원' },
+    { id: 'k', url: 'https://x.com/u/status/8', status: 'done', count: 1, file: 'C:\\d\\clip.mkv' },
+  ], getSettings: async () => ({ parallel: 1, hoverPlay: hover }) });
+  await settle();
+  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'f'))"), 'file:///C:/d/clip%20one.mp4');
+  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'y'))"), null); // 담아 둔 링크는 미리 재생 안 함
+  assert.equal(h.evaluate("hoverSrc(taskList.find(t => t.id === 'k'))"), null); // mkv는 이 엔진에서 못 틀 수 있다
+  h.evaluate('globalThis.setTimeout = (f) => { f(); return 1; }; globalThis.clearTimeout = () => {};');
+  const th = () => cardOf(h, 'https://x.com/u/status/9').querySelector('.thumb');
+  th().onmouseenter(); await settle();
+  const v = th().children[0];
+  assert.equal(v.tagName, 'VIDEO');
+  assert.equal(v.className, 'hoverplay');
+  assert.equal(v.muted, true); assert.equal(v.loop, true);
+  th().onmouseleave();
+  assert.equal(h.evaluate('hoverEl'), null);
+  // 설정에서 끄면 틀지 않는다
+  hover = false;
+  const before = th().children.length;
+  th().onmouseenter(); await settle();
+  assert.equal(th().children.length, before);
+  // 고르기 모드에서도 틀지 않는다
+  hover = true; h.evaluate('setPicking(true)');
+  const pth = th();
+  pth.onmouseenter?.(); await settle();
+  assert.equal(pth.children.length, 0);
 });

@@ -31,6 +31,7 @@ const ICON = {
   link: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M8.5 11.5a3.2 3.2 0 0 0 4.6 0l2.6-2.6a3.2 3.2 0 0 0-4.6-4.6l-.9.9"/><path d="M11.5 8.5a3.2 3.2 0 0 0-4.6 0l-2.6 2.6a3.2 3.2 0 0 0 4.6 4.6l.9-.9"/></svg>',
   text: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 5.5h10M5 9h10M5 12.5h6"/></svg>',
   check: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>',
+  note: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.8 3.8 16.2 7.2 7.6 15.8H4.2v-3.4z"/><path d="m10.9 5.7 3.4 3.4"/></svg>',
   undo: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 4 8l3.5 3.5"/><path d="M4.5 8h7a4 4 0 0 1 0 8H9"/></svg>',
 };
 // 카드 제목: 담을 때 읽어 온 페이지 제목 → 받은 파일 이름(확장자 뺀) → 주소 순으로 보여 준다.
@@ -162,6 +163,17 @@ function monogram(t) {
   let h = 0; for (const c of name) h = (h * 31 + c.codePointAt(0)) % 360; // 같은 사이트는 늘 같은 색
   return `<span class="mono" style="--h:${h}">${letter}</span>`;
 }
+// 사이트 아이콘은 그 사이트에서 바로 가져온다(다른 회사 서버를 거치지 않는다). 큰 아이콘(apple-touch-icon) → favicon.ico 순서.
+// 그림이 있으면 오른쪽 아래 구석에 작은 표시(badge)로만 붙여 그림을 가리지 않고,
+// 그림이 없으면 가운데에 작게 두고 첫 글자를 감춘다. 아이콘도 없으면 첫 글자만 남는다.
+function siteIcon(t, badge) {
+  let host = '';
+  try { const u = new URL(t.url); if (u.protocol === 'https:') host = u.host; } catch {}
+  if (!host) return '';
+  return `<img class="fav${badge ? ' badge' : ''}" alt="" src="https://${host}/apple-touch-icon.png" referrerpolicy="no-referrer" `
+    + (badge ? '' : `onload="this.parentNode.classList.add('hasfav')" `)
+    + `onerror="if(this.dataset.f)this.remove();else{this.dataset.f=1;this.src='https://${host}/favicon.ico'}" />`;
+}
 function thumbHtml(t) {
   const V = window.VideoSource;
   const vs = V && (V.videoSource(t.playUrl) || V.videoSource(t.url));
@@ -169,9 +181,9 @@ function thumbHtml(t) {
   const src = t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb)
     : HTTPS_IMG.test(t.thumbUrl || '') ? t.thumbUrl
     : vs && HTTPS_IMG.test(vs.thumb || '') ? vs.thumb : null;
-  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" onerror="this.remove()" />`;
+  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" onerror="this.remove()" />` + siteIcon(t, true);
   if (t.documentFile) return ICON.text;
-  return monogram(t);
+  return monogram(t) + siteIcon(t);
 }
 function cardHtml(t) {
   const thumb = thumbHtml(t);
@@ -186,6 +198,7 @@ function cardHtml(t) {
         <span class="stat cnt"></span>
         <span class="stat sz"></span>
       </div>
+      <div class="note" hidden></div>
     </div>
     <div class="right"></div>
     <span class="labeldot" title="색 라벨(클릭해서 바꾸기)"></span>
@@ -211,6 +224,8 @@ function fillCard(li, t) {
   li.querySelector('.profileCount').textContent = profileCountText(t);
   li.querySelector('.cnt').textContent = fileCountText(t);
   li.querySelector('.sz').textContent = t.bytes ? fmtSize(t.bytes) : '';
+  const note = li.querySelector('.note');
+  note.textContent = t.note || ''; note.hidden = !t.note;
   const bar = li.querySelector('.bar');
   bar.classList.toggle('indet', t.status === 'downloading' && !t._pct);
   if (t.status === 'done') bar.style.width = '100%';
@@ -224,7 +239,9 @@ function fillCard(li, t) {
   const th = li.querySelector('.thumb');
   th.classList.toggle('playable', playable);
   th.title = playable ? '작은 창으로 보기' : '';
-  th.onclick = playable ? (ev) => { ev.stopPropagation(); openPreview(t); } : null;
+  th.onclick = playable ? (ev) => { ev.stopPropagation(); stopHover(); openPreview(t); } : null;
+  th.onmouseenter = playable ? () => armHover(th, t) : null;
+  th.onmouseleave = playable ? stopHover : null;
   li.classList?.toggle('trashed', !!t.deletedAt);
   if (t._justDone) { // 방금 다 받았다: 막대가 초록으로 차고 체크가 튀어 오른 뒤 사라진다
     delete t._justDone; li.classList?.add('justdone');
@@ -238,6 +255,7 @@ function fillCard(li, t) {
     if (playable) right.appendChild(mkBtn('video', '작은 창으로 보기', () => openPreview(t)));
     right.appendChild(mkBtn('down', '받기', () => startOne(t)));
     right.appendChild(copyBtn(t));
+    right.appendChild(noteBtn(li, t));
     right.appendChild(mkBtn('trash', '휴지통으로', () => removeCard(t)));
   } else if (t.status === 'downloading') {
     right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
@@ -254,6 +272,7 @@ function fillCard(li, t) {
     // 예전 "확인이 필요해요" 구역의 해결 버튼을 카드에 직접 단다
     if (t.needsLogin) right.appendChild(mkBtn('key', '로그인하고 다시', () => loginThenRetry(t)));
     right.appendChild(copyBtn(t));
+    right.appendChild(noteBtn(li, t));
     if (t.status !== 'done') right.appendChild(mkBtn('retry', t.status === 'partial' ? '빠진 것 다시' : '다시 받기', () => startOne(t)));
     right.appendChild(mkBtn('trash', '휴지통으로 (받은 파일은 남음)', () => removeCard(t)));
   }
@@ -274,9 +293,15 @@ function fillCard(li, t) {
     paintLabel();
     if (activeLabel != null) render();
   };
+  li.classList?.toggle('picked', picked.has(t.id));
+  li.onclick = picking ? () => togglePick(li, t) : null;
+  if (picking) th.onclick = null;
 }
 
 // ── 보기 방식: 목록(한 줄씩) · 썸네일(큰 그림 격자) · 카드(그림 + 버튼 줄). 카드 내용은 같고 모양만 CSS가 바꾼다 ──
+// 고르기 모드(여러 개를 골라 한 번에 받기·휴지통)
+let picking = false;
+const picked = new Set();
 const VIEWS = [
   { key: 'list', name: '목록으로 보기', icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M7.5 5.5h9M7.5 10h9M7.5 14.5h9"/><path d="M3.5 5.5h.1M3.5 10h.1M3.5 14.5h.1" stroke-width="2.4"/></svg>' },
   { key: 'grid', name: '썸네일로 보기', icon: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"><rect x="3.5" y="3.5" width="5.5" height="5.5" rx="1.2"/><rect x="11" y="3.5" width="5.5" height="5.5" rx="1.2"/><rect x="3.5" y="11" width="5.5" height="5.5" rx="1.2"/><rect x="11" y="11" width="5.5" height="5.5" rx="1.2"/></svg>' },
@@ -285,7 +310,7 @@ const VIEWS = [
 let view = VIEWS.some(v => v.key === localStorage.getItem('view')) ? localStorage.getItem('view') : 'list';
 function setView(key) {
   view = key; localStorage.setItem('view', key);
-  tasksEl.className = 'tasks view-' + key;
+  tasksEl.className = 'tasks view-' + key + (picking ? ' picking' : '');
   const seg = $('viewseg'); if (!seg) return;
   seg.innerHTML = '';
   for (const v of VIEWS) {
@@ -305,13 +330,27 @@ function trashLeft(t) {
   const days = Math.max(0, TRASH_DAYS - Math.floor((Date.now() - t.deletedAt) / 86400000));
   return days ? `${days}일 뒤 사라져요` : '오늘 사라져요';
 }
-function removeCard(t) {
+function removeCard(t, quiet) {
   const from = els[t.id]?.querySelector?.('.thumb'); // 다시 그리기 전에 카드 그림 자리를 잡아 둔다
   const rect = from?.getBoundingClientRect?.();
   const ghost = rect && from.cloneNode?.(true);
   t.deletedAt = Date.now();
   window.api.trashTask(t.id, true); render();
   flyToTrash(ghost, rect);
+  if (!quiet) toast('휴지통으로 옮겼어요', { label: '되돌리기', run: () => restoreCard(t) });
+}
+// 여러 개를 한 번에 휴지통으로. 받는 중인 작업은 건드리지 않는다.
+function trashMany(list) {
+  list = list.filter(t => !t.deletedAt && !isActive(t));
+  if (!list.length) return;
+  const now = Date.now();
+  for (const t of list) { t.deletedAt = now; window.api.trashTask(t.id, true); }
+  picked.clear(); render();
+  toast(`${list.length}개를 휴지통으로 옮겼어요`, { label: '되돌리기', run: () => restoreMany(list) });
+}
+function restoreMany(list) {
+  for (const t of list) { if (!t.deletedAt) continue; delete t.deletedAt; window.api.trashTask(t.id, false); }
+  picked.clear(); render();
 }
 // 지운 카드의 그림이 '휴지통' 탭으로 날아가고, 닿으면 탭이 톡 튄다.
 function flyToTrash(ghost, rect) {
@@ -360,6 +399,231 @@ function mkBtn(icon, title, onclick) { // icon: ICON 이름이면 선 아이콘,
   if (b.setAttribute) b.setAttribute('aria-label', title);
   return b;
 }
+// ── 마우스를 올리면 미리 재생: 썸네일에 0.4초 머물면 소리 없이 반복 재생하고, 떼면 멈추고 그림으로 돌아간다 ──
+// 받은 영상 파일만 내 컴퓨터에서 튼다. 담아 둔 링크는 사이트 플레이어가 처음 몇 초 제목·로고를 덮어 미리보기로 맞지 않아 뺐다
+// (눌러서 작은 창으로 보면 된다). 한 번에 하나만 틀고, 설정에서 끌 수 있으며, '애니메이션 줄이기'를 켜 두면 틀지 않는다.
+const HOVER_DELAY = 400;
+const HOVER_FILE = /\.(mp4|webm|mov|m4v)$/i;
+let hoverTimer = 0, hoverEl = null, hoverSeq = 0;
+const hoverSrc = (t) => (t.file && HOVER_FILE.test(t.file) ? toFileUrl(t.file) : null);
+function stopHover() {
+  hoverSeq++; // 기다리던 재생도 취소된다
+  globalThis.clearTimeout?.(hoverTimer);
+  if (hoverEl) { hoverEl.remove?.(); hoverEl = null; }
+}
+function armHover(th, t) {
+  stopHover();
+  if (picking || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+  const src = hoverSrc(t); if (!src) return;
+  const my = hoverSeq;
+  hoverTimer = globalThis.setTimeout?.(async () => {
+    const s = await window.api.getSettings().catch(() => ({}));
+    if (my !== hoverSeq || s.hoverPlay === false) return; // 그새 마우스를 뗐거나 설정에서 껐다
+    const el = document.createElement('video');
+    el.className = 'hoverplay';
+    el.muted = true; el.loop = true; el.autoplay = true; el.playsInline = true;
+    el.addEventListener('playing', () => el.classList?.add('on')); // 첫 장면이 나오면 서서히 드러낸다
+    el.addEventListener('error', stopHover); // 이 컴퓨터에서 못 트는 형식이면 그림 그대로
+    el.src = src;
+    th.appendChild(el); hoverEl = el;
+  }, HOVER_DELAY);
+}
+
+// ── 알림 한 줄: 화면 아래에 잠깐 떴다가 사라진다. 버튼 하나(되돌리기 등)를 달 수 있다 ──
+let toastTimer = 0;
+function toast(msg, action, ms = 5000) {
+  const el = $('toast'); if (!el) return;
+  el.innerHTML = '';
+  const span = document.createElement('span'); span.textContent = msg; el.appendChild(span);
+  if (action) {
+    const b = document.createElement('button');
+    b.textContent = action.label;
+    b.onclick = () => { hideToast(); action.run(); };
+    el.appendChild(b);
+  }
+  el.hidden = false;
+  el.classList?.remove('show'); void el.offsetWidth; el.classList?.add('show');
+  globalThis.clearTimeout?.(toastTimer);
+  toastTimer = globalThis.setTimeout?.(hideToast, ms);
+}
+function hideToast() { const el = $('toast'); if (el) el.hidden = true; }
+
+// ── 메모: 카드 아래 한 줄. 연필을 누르면 그 자리에서 고치고 Enter로 저장, Esc로 취소 ──
+function noteBtn(li, t) { return mkBtn('note', t.note ? '메모 고치기' : '메모 달기', () => editNote(li, t)); }
+function editNote(li, t) {
+  const box = li.querySelector('.note');
+  const input = document.createElement('input');
+  input.className = 'noteedit'; input.value = t.note || ''; input.maxLength = 200;
+  input.placeholder = '메모 · Enter로 저장 · Esc로 취소';
+  let done = false;
+  const finish = (save) => {
+    if (done) return; done = true;
+    if (save) { t.note = input.value.trim(); window.api.setTaskNote(t.id, t.note); }
+    fillCard(li, t);
+  };
+  input.onkeydown = (e) => { e.stopPropagation?.(); if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
+  input.onblur = () => finish(true);
+  input.onclick = (e) => e.stopPropagation?.();
+  box.hidden = false;
+  if (box.replaceChildren) box.replaceChildren(input); else box.appendChild(input);
+  input.focus?.();
+  return { finish, input };
+}
+
+// ── 고르기: 카드를 눌러 여러 개 고른 뒤 아래 막대에서 한 번에 받거나 휴지통에 넣는다 ──
+function setPicking(on) {
+  picking = !!on; stopHover();
+  if (!picking) picked.clear();
+  setView(view); render();
+}
+function togglePick(li, t) {
+  if (picked.has(t.id)) picked.delete(t.id); else picked.add(t.id);
+  li.classList?.toggle('picked', picked.has(t.id));
+  renderBulk();
+}
+function renderBulk() {
+  const btn = $('pickbtn');
+  if (btn) { btn.textContent = picking ? '고르기 끝' : '고르기'; btn.classList?.toggle('on', picking); }
+  const bar = $('bulkbar'); if (!bar) return;
+  bar.hidden = !picking;
+  if (!picking) return;
+  bar.innerHTML = '';
+  const sel = taskList.filter(t => picked.has(t.id));
+  const info = document.createElement('span');
+  info.className = 'bulkinfo';
+  info.textContent = sel.length ? `${sel.length}개 고름` : '카드를 눌러 고르세요';
+  bar.appendChild(info);
+  const add = (label, run, cls, off) => {
+    const b = document.createElement('button');
+    b.className = 'bulkbtn' + (cls ? ' ' + cls : ''); b.textContent = label;
+    b.disabled = !!off; b.onclick = run; bar.appendChild(b); return b;
+  };
+  const shown = Object.keys(els);
+  add(shown.length && shown.every(id => picked.has(id)) ? '모두 풀기' : '보이는 것 모두', () => {
+    if (shown.every(id => picked.has(id))) picked.clear(); else for (const id of shown) picked.add(id);
+    render();
+  }, '', !shown.length);
+  if (stab === 'trash') {
+    add('되살리기', () => restoreMany(sel), '', !sel.length);
+    add('영구히 지우기', () => {
+      if (confirm(`고른 기록 ${sel.length}개를 영구히 지울까요?\n받은 파일은 지우지 않아요.`)) { picked.clear(); purgeCards(sel); }
+    }, 'danger', !sel.length);
+  } else {
+    const can = sel.filter(t => !t.deletedAt && !isActive(t) && t.status !== 'done');
+    add(can.length ? `받기 ${can.length}` : '받기', () => { for (const t of can) startOne(t); picked.clear(); render(); }, 'primary', !can.length);
+    const bin = sel.filter(t => !isActive(t));
+    add('휴지통으로', () => trashMany(bin), 'danger', !bin.length);
+  }
+}
+
+// ── 정리하기: 오래 둔 기록부터 한 장씩 크게 보며 그대로 둘지, 받을지, 휴지통에 넣을지 고른다 ──
+const when = (t) => Date.parse(t.at || '') || 0;
+let tidyList = [], tidyAt = 0, tidyTrashed = [], tidyOpen = false;
+function tidyCandidates() {
+  const tab = STABS.find(s => s.key === stab) || STABS[0];
+  if (!tab.has) return [];
+  return live().filter(t => tab.has(t) && !isActive(t)).sort((a, b) => when(a) - when(b));
+}
+function openTidy(list, title) {
+  if (!list.length) { toast('정리할 기록이 없어요'); return; }
+  tidyList = list.slice(); tidyAt = 0; tidyTrashed = []; tidyOpen = true; // 열 때의 순서를 그대로 쓴다(지워도 흔들리지 않게)
+  $('tidy-title').textContent = title || '정리하기';
+  showTidy();
+  const d = $('tidy');
+  if (!d.open) d.showModal?.();
+}
+function agoText(t) {
+  const w = when(t); if (!w) return '';
+  const d = Math.floor((Date.now() - w) / 86400000);
+  return d >= 1 ? `${d}일 전에 넣음` : '오늘 넣음';
+}
+function showTidy() {
+  const t = tidyList[tidyAt];
+  if (!t) { closeTidy(); return; }
+  $('tidy-step').textContent = `${tidyAt + 1} / ${tidyList.length}`;
+  const box = $('tidy-card');
+  box.innerHTML = `<div class="thumb">${thumbHtml(t)}</div><div class="tt"></div><div class="meta"></div><div class="note" hidden></div>`;
+  box.querySelector('.tt').textContent = titleOf(t);
+  box.querySelector('.meta').textContent = [siteOf(t.url), STATUS_TEXT[t.status] || '', agoText(t)].filter(Boolean).join(' · ');
+  const n = box.querySelector('.note'); n.textContent = t.note || ''; n.hidden = !t.note;
+  $('tidy-get').hidden = !(t.status === 'saved' || t.status === 'canceled' || isNeed(t));
+}
+function tidyNext() { tidyAt++; showTidy(); }
+function tidyTrash() {
+  const t = tidyList[tidyAt]; if (!t) return;
+  t.deletedAt = Date.now(); window.api.trashTask(t.id, true); tidyTrashed.push(t);
+  tidyNext();
+}
+function tidyGet() { const t = tidyList[tidyAt]; if (t) startOne(t); tidyNext(); }
+function finishTidy() {
+  if (!tidyOpen) return;
+  tidyOpen = false; render();
+  const list = tidyTrashed; tidyTrashed = [];
+  if (list.length) toast(`${list.length}개를 휴지통으로 옮겼어요`, { label: '되돌리기', run: () => restoreMany(list) });
+}
+function closeTidy() { const d = $('tidy'); if (d.open) d.close?.(); finishTidy(); }
+
+// ── 다시 알림: 담아 두고 일주일 넘게 안 받은 링크가 있으면 하루 한 번 알려 준다 ──
+const REVISIT_DAYS = 7;
+function revisitCheck() {
+  const today = new Date().toISOString().slice(0, 10);
+  if (localStorage.getItem('revisitDay') === today) return false;
+  const old = live().filter(t => t.status === 'saved' && when(t) && Date.now() - when(t) > REVISIT_DAYS * 86400000);
+  if (!old.length) return false;
+  localStorage.setItem('revisitDay', today);
+  old.sort((a, b) => when(a) - when(b));
+  toast(`담아 두고 ${REVISIT_DAYS}일 넘게 안 받은 링크가 ${old.length}개 있어요`, { label: '하나씩 보기', run: () => openTidy(old, '다시 보기') }, 9000);
+  return true;
+}
+
+// ── 새 버전 소식: 업데이트하면 한 번 알려 주고, 위쪽 버전 글자를 누르면 언제든 다시 본다 ──
+const NEWS = [
+  { v: '0.8.0', items: [
+    '받은 영상의 썸네일에 마우스를 올리면 소리 없이 미리 재생돼요(설정에서 끌 수 있어요)',
+    '기록을 지우면 아래 알림의 [되돌리기]로 바로 되살려요',
+    '[고르기]로 여러 기록을 골라 한 번에 받거나 휴지통에 넣어요',
+    '[정리하기]로 오래된 기록부터 한 장씩 크게 보며 정리해요',
+    '담아 두고 일주일 넘게 안 받은 링크를 하루 한 번 알려 줘요',
+    '기록마다 메모를 달 수 있고, 메모로도 찾아요',
+    '그림이 없는 기록에는 사이트 아이콘을 보여 줘요',
+    '위쪽 버전 글자를 누르면 바뀐 점을 다시 볼 수 있어요',
+  ] },
+  { v: '0.7.0', items: [
+    '상태 탭(전체·담아 둠·받는 중·확인 필요·받음)과 30일 휴지통',
+    '목록·썸네일·카드 세 가지 보기',
+    '받는 중 막대, 다 받으면 체크, 지우면 휴지통으로 날아가기',
+    '링크 복사와 검색 형광펜',
+  ] },
+];
+const verParts = (v) => String(v || '').replace(/^v/, '').split('.').map(n => parseInt(n, 10) || 0);
+function verCmp(a, b) {
+  const x = verParts(a), y = verParts(b);
+  for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0);
+  return 0;
+}
+const appVersion = () => String($('app-version')?.textContent || '').trim().replace(/^v/, '');
+function openNews() {
+  const box = $('news-list'); box.innerHTML = '';
+  for (const n of NEWS.filter(n => verCmp(n.v, appVersion()) <= 0)) {
+    const sec = document.createElement('section');
+    const h = document.createElement('h4'); h.textContent = 'v' + n.v; sec.appendChild(h);
+    const ul = document.createElement('ul');
+    for (const it of n.items) { const li = document.createElement('li'); li.textContent = it; ul.appendChild(li); }
+    sec.appendChild(ul); box.appendChild(sec);
+  }
+  localStorage.setItem('seenVersion', appVersion());
+  $('news').showModal?.();
+}
+function newsCheck(hasHistory) {
+  const cur = appVersion(), seen = localStorage.getItem('seenVersion');
+  if (!cur || seen === cur) return false;
+  localStorage.setItem('seenVersion', cur);
+  if (!seen && !hasHistory) return false; // 처음 설치: 알릴 '바뀐 점'이 없다
+  if (!NEWS.some(n => n.v === cur)) return false;
+  toast(`v${cur}로 업데이트됐어요`, { label: '바뀐 점 보기', run: openNews }, 9000);
+  return true;
+}
+
 // 링크 복사: 누른 자리에서 아이콘이 체크로 돌고 '복사됨'으로 바뀐다(따로 알림을 띄우지 않는다).
 function copyBtn(t) {
   const b = mkBtn('link', '링크 복사', async () => {
@@ -434,6 +698,7 @@ function renderTabs() {
     b.onclick = () => setTab(s.key);
     bar.appendChild(b);
   }
+  const tb = $('tidybtn'); if (tb) tb.hidden = stab === 'trash';
   const empty = $('emptytrash');
   if (empty) {
     empty.hidden = stab !== 'trash' || !tabCount(STABS.at(-1));
@@ -496,11 +761,12 @@ function refreshSide(force) { renderTabs(); publishState(force); }
 
 // 정렬 + 검색 반영해 목록 전체 다시 그림
 function render() {
+  stopHover(); // 카드를 새로 그리면 재생 중이던 미리보기도 함께 사라진다
   const q = $('filter').value.trim().toLowerCase();
   const sort = $('sort').value;
   const tab = STABS.find(s => s.key === stab) || STABS[0];
   let list = taskList.filter(t => (tab.has ? !t.deletedAt && tab.has(t) : !!t.deletedAt)
-    && (!q || t.url.toLowerCase().includes(q) || String(t.title || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
+    && (!q || t.url.toLowerCase().includes(q) || String(t.title || '').toLowerCase().includes(q) || String(t.note || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
   const rank = { downloading: 0, queued: 1, partial: 2, fail: 3, canceled: 4, saved: 5, done: 6 };
   list.sort((a, b) => sort === 'title' ? a.url.localeCompare(b.url)
     : sort === 'site' ? siteOf(a.url).localeCompare(siteOf(b.url))
@@ -525,6 +791,7 @@ function render() {
       : { saved: '담아 둔 링크가 없어요', active: '받는 중인 작업이 없어요', need: '확인할 게 없어요', done: '아직 받은 게 없어요', trash: '휴지통이 비었어요' }[tab.key] || '기록이 없어요';
   }
   refreshSide(true);
+  renderBulk();
 }
 $('sort').onchange = render;
 $('filter').oninput = render;
@@ -585,7 +852,7 @@ async function runOne(t) {
   if (r.file) t.file = r.file;
   if (els[t.id]) fillCard(els[t.id], t);
   refreshSide(true);
-  if (t.status === 'done' && (await window.api.getSettings()).autoRemove) removeCard(t); // 설정: 완료 자동 제거
+  if (t.status === 'done' && (await window.api.getSettings()).autoRemove) removeCard(t, true); // 설정: 완료 자동 제거(알림 없이)
 }
 function addTasks(urls, mode) {
   const tasks = urls.map((url) => ({ id: crypto.randomUUID(), url, mode, status: 'queued', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++ }));
@@ -738,6 +1005,24 @@ function renderToolBanner(list) {
   el.hidden = false;
 }
 $('toolbanner').onclick = () => window.api.openSettings();
+$('pickbtn').onclick = () => setPicking(!picking);
+$('tidybtn').onclick = () => {
+  const tab = STABS.find(s => s.key === stab) || STABS[0];
+  openTidy(tidyCandidates(), tab.key === 'all' ? '정리하기' : '정리하기 · ' + tab.name);
+};
+$('tidy-keep').onclick = tidyNext;
+$('tidy-get').onclick = tidyGet;
+$('tidy-trash').onclick = tidyTrash;
+$('tidy-close').onclick = closeTidy;
+$('tidy').addEventListener('close', finishTidy); // Esc로 닫아도 정리 결과를 반영한다
+$('tidy').addEventListener('keydown', (e) => {
+  if (e.key === 'ArrowRight') { e.preventDefault(); tidyNext(); }
+  else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); tidyTrash(); }
+});
+$('app-version').onclick = openNews;
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && picking && !document.querySelector?.('dialog[open]')) setPicking(false);
+});
 // 새 버전 알림 띠: 누르면 받아서 설치하고 다시 켠다(안 되면 받는 페이지가 열린다)
 (window.api.appUpdate?.() ?? Promise.resolve(null)).then((u) => { // 알림은 덤: 연결이 없어도 화면은 그대로 뜬다
   if (!u) return;
@@ -770,4 +1055,5 @@ window.api.onPopCommand?.((cmd) => {
     taskList.push({ ...r, _seq: -(seq++) }); // 저장 파일은 최신부터라 음수로 내려가야 '최신순'이 맞음 (새 작업은 양수라 항상 위)
   }
   render();
+  if (!newsCheck(taskList.length > 0)) revisitCheck(); // 알림은 한 번에 하나만
 })();
