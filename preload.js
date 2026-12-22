@@ -10,6 +10,7 @@ contextBridge.exposeInMainWorld('api', {
   cancelJob: (jobId) => ipcRenderer.invoke('cancel-job', jobId),
   getTasks: () => ipcRenderer.invoke('get-tasks'),
   setTaskLabel: (id, label) => ipcRenderer.invoke('set-task-label', id, label),
+  setTaskNote: (id, note) => ipcRenderer.invoke('set-task-note', id, note),
   removeTask: (id) => ipcRenderer.invoke('remove-task', id),
   trashTask: (id, on) => ipcRenderer.invoke('trash-task', id, !!on),
   getOutDir: () => ipcRenderer.invoke('get-outdir'),

@@ -14,7 +14,7 @@
   </section>
 
   <header class="top">
-    <span class="brand"><img src="assets/brand/logo-small.svg" alt="" />받냥이 <small id="app-version" title="꺼진 받냥이 켜기: 확장에서 영상을 받으면 받냥이가 스스로 켜집니다">v0.7.0</small></span>
+    <span class="brand"><img src="assets/brand/logo-small.svg" alt="" />받냥이 <small id="app-version" role="button" tabindex="0" title="눌러서 바뀐 점 보기 · 꺼진 받냥이는 확장에서 영상을 받으면 스스로 켜집니다">v0.7.0</small></span>
     <nav class="seg" aria-label="화면">
       <button id="tab-dl" class="tab on">받기</button>
       <button id="tab-gallery" class="tab">모음</button>
@@ -55,6 +55,8 @@
         <button id="emptytrash" class="emptytrash" hidden>휴지통 비우기</button>
         <span class="spacer"></span>
         <div class="listtools">
+          <button id="tidybtn" class="toolbtn" title="오래된 기록부터 한 장씩 보며 정리하기">정리하기</button>
+          <button id="pickbtn" class="toolbtn" title="여러 기록을 골라 한 번에 받거나 휴지통에 넣기">고르기</button>
           <div class="viewseg" id="viewseg" role="group" aria-label="보기 방식"></div>
           <div class="labels" id="labels"></div>
           <input id="filter" class="filter" placeholder="기록에서 찾기" aria-label="기록에서 찾기" />
@@ -67,6 +69,7 @@
         </div>
       </div>
       <div id="stabs" class="stabs" role="tablist" aria-label="기록 상태"></div>
+      <div id="bulkbar" class="bulkbar" hidden></div>
       <ul id="tasks" class="tasks"></ul>
       <p id="tasks-empty" class="empty" hidden></p>
     </section>
@@ -81,6 +84,23 @@
     <div id="albums" class="chips"></div>
     <div id="grid" class="grid"></div>
   </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <dialog id="tidy" class="sheet" aria-labelledby="tidy-title">
+    <div class="sheethead"><h3 id="tidy-title">정리하기</h3><span id="tidy-step" class="count num"></span><span class="spacer"></span><button id="tidy-close" class="iconbtn" aria-label="닫기"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button></div>
+    <div id="tidy-card" class="tidycard"></div>
+    <div class="tidyacts">
+      <button id="tidy-trash" class="bulkbtn danger">휴지통으로 <kbd>Del</kbd></button>
+      <button id="tidy-get" class="bulkbtn primary">받기</button>
+      <button id="tidy-keep" class="bulkbtn" autofocus>그대로 두기 <kbd>→</kbd></button>
+    </div>
+  </dialog>
+
+  <dialog id="news" class="sheet" aria-labelledby="news-title">
+    <form method="dialog" class="sheethead"><h3 id="news-title">바뀐 점</h3><span class="spacer"></span><button class="iconbtn" aria-label="닫기"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5.5 5.5 9 9m0-9-9 9"/></svg></button></form>
+    <div id="news-list" class="newslist" tabindex="-1" autofocus></div>
+  </dialog>
 
   <script src="video-source.js"></script>
   <script src="runtime-guard.js"></script>
