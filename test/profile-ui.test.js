@@ -105,7 +105,7 @@ test('서버에서 복원한 작업 summary도 완료/부분/실패 상태와 �
 });
 test('다시 받기를 누르면 이전 summary와 프로필 진행 표시를 지운다', async () => {
   const h = await renderer({ getSettings: () => new Promise(() => {}) });
-  h.evaluate('taskList[0].summary = "지난 결과"; taskList[0]._profile = { message: "지난 진행", discovered: 9 }; startOne(taskList[0]);');
+  h.evaluate('taskList[0].status = "partial"; taskList[0].summary = "지난 결과"; taskList[0]._profile = { message: "지난 진행", discovered: 9 }; startOne(taskList[0]);');
   assert.ok(!h.evaluate('taskList[0].summary')); assert.ok(!h.evaluate('taskList[0]._profile'));
   assert.doesNotMatch(status(h), /지난/);
 });

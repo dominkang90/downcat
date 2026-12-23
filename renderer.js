@@ -169,7 +169,7 @@ function monogram(t) {
 function siteIcon(t, badge) {
   let host = '';
   try { const u = new URL(t.url); if (u.protocol === 'https:') host = u.host; } catch {}
-  if (!host) return '';
+  if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) return ''; // 따옴표 등이 든 호스트로 HTML이 깨지지 않게
   return `<img class="fav${badge ? ' badge' : ''}" alt="" src="https://${host}/apple-touch-icon.png" referrerpolicy="no-referrer" `
     + (badge ? '' : `onload="this.parentNode.classList.add('hasfav')" `)
     + `onerror="if(this.dataset.f)this.remove();else{this.dataset.f=1;this.src='https://${host}/favicon.ico'}" />`;
@@ -212,6 +212,7 @@ function profileCountText(t) {
   return `게시물 ${p.discovered ?? 0}개 확인`;
 }
 function fillCard(li, t) {
+  if (li._raf) { globalThis.cancelAnimationFrame?.(li._raf); li._raf = 0; li._shownPct = undefined; } // 남은 % 애니메이션이 새 상태를 덮지 않게
   li.className = 'task ' + t.status;
   li.title = t.url;
   markText(li.querySelector('.title'), titleOf(t), $('filter')?.value);
@@ -250,7 +251,7 @@ function fillCard(li, t) {
   if (t.deletedAt) { // 휴지통: 되살리거나 영구히 지운다
     li.querySelector('.statusText').textContent = `휴지통 · ${trashLeft(t)}`;
     right.appendChild(mkBtn('undo', '되살리기', () => restoreCard(t)));
-    right.appendChild(mkBtn('x', '영구히 지우기 (받은 파일은 남음)', () => purgeCards([t])));
+    right.appendChild(mkBtn('x', '영구히 지우기 (받은 파일은 남음)', () => { if (confirm('이 기록을 영구히 지울까요?\n받은 파일은 지우지 않아요.')) purgeCards([t]); }));
   } else if (t.status === 'saved') {
     if (playable) right.appendChild(mkBtn('video', '작은 창으로 보기', () => openPreview(t)));
     right.appendChild(mkBtn('down', '받기', () => startOne(t)));
@@ -334,6 +335,7 @@ function removeCard(t, quiet) {
   const from = els[t.id]?.querySelector?.('.thumb'); // 다시 그리기 전에 카드 그림 자리를 잡아 둔다
   const rect = from?.getBoundingClientRect?.();
   const ghost = rect && from.cloneNode?.(true);
+  ghost?.querySelectorAll?.('video, img.fav').forEach(e => e.remove());
   t.deletedAt = Date.now();
   window.api.trashTask(t.id, true); render();
   flyToTrash(ghost, rect);
@@ -350,7 +352,7 @@ function trashMany(list) {
 }
 function restoreMany(list) {
   for (const t of list) { if (!t.deletedAt) continue; delete t.deletedAt; window.api.trashTask(t.id, false); }
-  picked.clear(); render();
+  render();
 }
 // 지운 카드의 그림이 '휴지통' 탭으로 날아가고, 닿으면 탭이 톡 튄다.
 function flyToTrash(ghost, rect) {
@@ -373,6 +375,7 @@ function restoreCard(t) {
   window.api.trashTask(t.id, false); render();
 }
 function purgeCards(list) {
+  list = list.filter(t => t.deletedAt && !isActive(t)); // 휴지통에 있는 것만 영구히 지운다
   const ids = new Set(list.map(t => t.id));
   taskList = taskList.filter(x => !ids.has(x.id));
   for (const id of ids) { delete els[id]; window.api.removeTask(id); }
@@ -461,7 +464,7 @@ function editNote(li, t) {
     if (save) { t.note = input.value.trim(); window.api.setTaskNote(t.id, t.note); }
     fillCard(li, t);
   };
-  input.onkeydown = (e) => { e.stopPropagation?.(); if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
+  input.onkeydown = (e) => { e.stopPropagation?.(); if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
   input.onblur = () => finish(true);
   input.onclick = (e) => e.stopPropagation?.();
   box.hidden = false;
@@ -488,7 +491,7 @@ function renderBulk() {
   bar.hidden = !picking;
   if (!picking) return;
   bar.innerHTML = '';
-  const sel = taskList.filter(t => picked.has(t.id));
+  const sel = taskList.filter(t => picked.has(t.id) && els[t.id]); // 지금 화면에 보이는 것만(다른 탭·검색에 가려진 건 빼고)
   const info = document.createElement('span');
   info.className = 'bulkinfo';
   info.textContent = sel.length ? `${sel.length}개 고름` : '카드를 눌러 고르세요';
@@ -551,6 +554,7 @@ function showTidy() {
 function tidyNext() { tidyAt++; showTidy(); }
 function tidyTrash() {
   const t = tidyList[tidyAt]; if (!t) return;
+  if (isActive(t) || t.deletedAt) return tidyNext(); // 정리하는 사이 받기 시작한 작업은 건드리지 않는다
   t.deletedAt = Date.now(); window.api.trashTask(t.id, true); tidyTrashed.push(t);
   tidyNext();
 }
@@ -566,7 +570,7 @@ function closeTidy() { const d = $('tidy'); if (d.open) d.close?.(); finishTidy(
 // ── 다시 알림: 담아 두고 일주일 넘게 안 받은 링크가 있으면 하루 한 번 알려 준다 ──
 const REVISIT_DAYS = 7;
 function revisitCheck() {
-  const today = new Date().toISOString().slice(0, 10);
+  const today = new Date().toLocaleDateString('sv'); // 내 컴퓨터 날짜(YYYY-MM-DD)
   if (localStorage.getItem('revisitDay') === today) return false;
   const old = live().filter(t => t.status === 'saved' && when(t) && Date.now() - when(t) > REVISIT_DAYS * 86400000);
   if (!old.length) return false;
@@ -578,6 +582,11 @@ function revisitCheck() {
 
 // ── 새 버전 소식: 업데이트하면 한 번 알려 주고, 위쪽 버전 글자를 누르면 언제든 다시 본다 ──
 const NEWS = [
+  { v: '0.8.1', items: [
+    '특수한 링크로 앱 안에서 스크립트가 실행될 수 있던 문제를 막았어요',
+    '고르기에서 안 보이는 기록까지 지워질 수 있던 문제를 고쳤어요',
+    '기록 파일을 잠깐 못 읽었을 때 기록이 비워질 수 있던 문제를 고쳤어요',
+  ] },
   { v: '0.8.0', items: [
     '받은 영상의 썸네일에 마우스를 올리면 소리 없이 미리 재생돼요(설정에서 끌 수 있어요)',
     '기록을 지우면 아래 알림의 [되돌리기]로 바로 되살려요',
@@ -620,7 +629,8 @@ function newsCheck(hasHistory) {
   localStorage.setItem('seenVersion', cur);
   if (!seen && !hasHistory) return false; // 처음 설치: 알릴 '바뀐 점'이 없다
   if (!NEWS.some(n => n.v === cur)) return false;
-  toast(`v${cur}로 업데이트됐어요`, { label: '바뀐 점 보기', run: openNews }, 9000);
+  // 버전 끝 숫자에 따라 "로/으로"가 달라지므로(0.8.0은 "영"이라 "으로") 조사 없는 문장으로 쓴다
+  toast(`v${cur} 업데이트를 마쳤어요`, { label: '바뀐 점 보기', run: openNews }, 9000);
   return true;
 }
 
@@ -683,7 +693,7 @@ const STABS = [
 ];
 let stab = STABS.some(s => s.key === localStorage.getItem('stab')) ? localStorage.getItem('stab') : 'all';
 function tabCount(s) { return s.has ? live().filter(s.has).length : taskList.length - live().length; }
-function setTab(key) { stab = key; localStorage.setItem('stab', key); render(); }
+function setTab(key) { stab = key; localStorage.setItem('stab', key); picked.clear(); render(); }
 function renderTabs() {
   const bar = $('stabs'); if (!bar) return;
   bar.innerHTML = '';
@@ -768,7 +778,7 @@ function render() {
   let list = taskList.filter(t => (tab.has ? !t.deletedAt && tab.has(t) : !!t.deletedAt)
     && (!q || t.url.toLowerCase().includes(q) || String(t.title || '').toLowerCase().includes(q) || String(t.note || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
   const rank = { downloading: 0, queued: 1, partial: 2, fail: 3, canceled: 4, saved: 5, done: 6 };
-  list.sort((a, b) => sort === 'title' ? a.url.localeCompare(b.url)
+  list.sort((a, b) => sort === 'title' ? titleOf(a).localeCompare(titleOf(b), 'ko')
     : sort === 'site' ? siteOf(a.url).localeCompare(siteOf(b.url))
     : sort === 'status' ? (rank[a.status] - rank[b.status])
     : tab.key === 'trash' ? (b.deletedAt - a.deletedAt) // 휴지통은 방금 지운 것부터
@@ -823,6 +833,7 @@ async function pump() {
   }
 }
 function startOne(t) { // 새 작업·다시 받기 → 대기열에 넣는다
+  if (isActive(t) || t.deletedAt) return;
   t.status = 'queued'; t.count = 0; t.bytes = 0; t._pct = 0;
   // 다시 받기를 시작하면 지난 작업의 안내를 지운다.
   t.summary = ''; t._profile = null; t.error = ''; t.needsLogin = false;
@@ -852,7 +863,7 @@ async function runOne(t) {
   if (r.file) t.file = r.file;
   if (els[t.id]) fillCard(els[t.id], t);
   refreshSide(true);
-  if (t.status === 'done' && (await window.api.getSettings()).autoRemove) removeCard(t, true); // 설정: 완료 자동 제거(알림 없이)
+  if (t.status === 'done' && (await window.api.getSettings().catch(() => ({}))).autoRemove) removeCard(t, true); // 설정: 완료 자동 제거(알림 없이)
 }
 function addTasks(urls, mode) {
   const tasks = urls.map((url) => ({ id: crypto.randomUUID(), url, mode, status: 'queued', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++ }));
@@ -886,8 +897,9 @@ async function enqueueUrls(urls, mode) {
   }
 }
 async function start() {
-  const urls = $('url').value.split(/\s+/).map(s => s.trim()).filter(Boolean);
-  if (!urls.length) return;
+  const words = $('url').value.split(/\s+/).map(s => s.trim()).filter(Boolean);
+  const urls = words.filter(u => /^https?:\/\/\S+$/i.test(u));
+  if (!urls.length) { if (words.length) toast('http로 시작하는 링크를 넣어 주세요'); return; }
   const mode = $('mode').value;
   $('url').value = '';
   await enqueueUrls(urls, mode);
@@ -1020,6 +1032,7 @@ $('tidy').addEventListener('keydown', (e) => {
   else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); tidyTrash(); }
 });
 $('app-version').onclick = openNews;
+$('app-version').onkeydown = (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openNews(); } };
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && picking && !document.querySelector?.('dialog[open]')) setPicking(false);
 });

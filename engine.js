@@ -246,7 +246,7 @@ function extractThumb(video) {
   return new Promise((res) => {
     const { execFile } = require('child_process');
     execFile(ffmpeg, ['-y', '-ss', '1', '-i', video, '-frames:v', '1', '-vf', 'scale=128:-2', out],
-      { windowsHide: true }, (err) => res(!err && fs.existsSync(out) ? out : null));
+      { windowsHide: true, timeout: 20000 }, (err) => res(!err && fs.existsSync(out) ? out : null)); // 깨진 파일에서 멈추면 20초 뒤 포기
   });
 }
 

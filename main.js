@@ -46,9 +46,21 @@ const CONFIG = path.join(DATA_DIR, 'config.json');
 const TASKS = path.join(DATA_DIR, 'tasks.json');
 const COOKIES_TXT = path.join(DATA_DIR, 'cookies', 'cookies.txt');
 
-function loadJson(file, fallback) {
+// 백신·OneDrive·검색 색인이 파일을 잠깐 잡고 있으면 읽기·바꿔치기가 실패한다. 짧게 기다렸다 다시 해 본다.
+const BUSY = new Set(['EBUSY', 'EPERM', 'EACCES', 'EAGAIN']);
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+// strict면 "파일 없음" 말고는 읽기 실패를 오류로 던진다. 빈 값으로 이어 쓰면 진짜 기록을 덮어쓰기 때문.
+function loadJson(file, fallback, strict) {
   let text;
-  try { text = fs.readFileSync(file, 'utf8'); } catch { return fallback; }
+  for (let i = 0; ; i++) {
+    try { text = fs.readFileSync(file, 'utf8'); break; } catch (e) {
+      if (e.code === 'ENOENT') return fallback;
+      if (BUSY.has(e.code) && i < 4) { sleepSync(60); continue; }
+      log('설정/기록 파일을 읽지 못함', file, e.code);
+      if (strict) throw e;
+      return fallback;
+    }
+  }
   // 메모장으로 고치면 붙는 BOM 때문에 파싱이 실패해 설정·기록이 빈 값으로 덮어써지던 문제
   try { return JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) {
     // 깨진 파일은 지우지 않고 옆에 옮겨 둔다(다음 저장이 덮어써도 원본은 남게)
@@ -59,7 +71,17 @@ function loadJson(file, fallback) {
 function saveJson(file, data) { // 임시파일에 쓰고 바꿔치기 — 쓰다 죽어도 원본이 안 깨짐
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, file);
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, file); return; } catch (e) {
+      if (BUSY.has(e.code) && i < 4) { sleepSync(60); continue; }
+      throw e;
+    }
+  }
+}
+// 작업 기록: 읽기 실패면 오류(덮어쓰기 방지), 배열이 아니거나 이상한 항목이 섞여 있으면 걸러 낸다
+function loadTasks() {
+  const x = loadJson(TASKS, [], true);
+  return Array.isArray(x) ? x.filter(t => t && typeof t.id === 'string') : [];
 }
 
 // 설정 한 덩어리로 관리(기본값 + 저장된 값 병합).
@@ -77,11 +99,15 @@ const DEFAULTS = {
   notify: true,       // 작업 완료 알림
   hoverPlay: true,    // 썸네일에 마우스를 올리면 소리 없이 미리 재생
 };
-let settings = Object.assign({}, DEFAULTS, loadJson(CONFIG, {}));
+let cfgUnreadable = false;
+let settings = Object.assign({}, DEFAULTS, (() => { try { return loadJson(CONFIG, {}, true); } catch { cfgUnreadable = true; return {}; } })());
 // 브리지 토큰: 설치별 비밀. 첫 실행 때 만들어 config.json에 저장(gitignore됨). 확장 옵션에 붙여넣어 짝을 맞춘다.
 if (!settings.bridgeToken) { settings.bridgeToken = require('crypto').randomBytes(24).toString('hex'); saveCfg(); }
 let bridgeServer = null;
-function saveCfg() { saveJson(CONFIG, settings); }
+function saveCfg() {
+  if (cfgUnreadable) { log('설정 파일을 못 읽은 채 켜져 이번 실행에서는 설정을 저장하지 않음'); return; }
+  saveJson(CONFIG, settings);
+}
 let mainWin = null;
 const jobs = {}; // jobId -> AbortController (실행 중인 다운로드, 취소용)
 
@@ -186,6 +212,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  lockPermissions(session.fromPartition('persist:downcat')); // 쿠키를 쓰는 숨은 창도 로그인 창을 열기 전부터 같은 규칙
   log('준비됨');
   // 확장이 꺼진 받냥이를 downcat:// 주소로 켤 수 있게 등록한다. 주소 내용은 읽지 않는다(켜는 용도뿐).
   if (process.defaultApp) app.setAsDefaultProtocolClient('downcat', process.execPath, [path.resolve(process.argv[1])]);
@@ -466,7 +493,7 @@ ipcMain.handle('import-old-data', async (e) => {
   if (response !== 0) return { canceled: true };
   try {
     const out = require('./import-old').importOldData(r.filePaths[0],
-      { settings, tasks: loadJson(TASKS, []), cookiesTxt: COOKIES_TXT, keys: [...Object.keys(DEFAULTS), 'bridgeToken'] });
+      { settings, tasks: loadTasks(), cookiesTxt: COOKIES_TXT, keys: [...Object.keys(DEFAULTS), 'bridgeToken'] });
     Object.assign(settings, out.settings); saveCfg(); saveJson(TASKS, out.tasks);
     return { ok: true, taskCount: out.taskCount, cookie: out.cookie };
   } catch (err) { return { ok: false, error: String(err.message || err) }; }
@@ -481,7 +508,7 @@ ipcMain.handle('cancel-job', (e, jobId) => {
 // 저장된 작업 목록(복원용). 휴지통에서 30일 지난 기록은 이때 지운다(받은 파일은 건드리지 않는다).
 const TRASH_MS = 30 * 86400000;
 ipcMain.handle('get-tasks', () => {
-  const tasks = loadJson(TASKS, []);
+  const tasks = loadTasks();
   const kept = tasks.filter(t => !(t && t.deletedAt && Date.now() - t.deletedAt > TRASH_MS));
   if (kept.length !== tasks.length) saveJson(TASKS, kept);
   return kept;
@@ -489,7 +516,7 @@ ipcMain.handle('get-tasks', () => {
 
 // 휴지통에 넣기·되살리기: 기록에 지운 시각만 적거나 지운다
 ipcMain.handle('trash-task', (e, id, on) => {
-  const tasks = loadJson(TASKS, []);
+  const tasks = loadTasks();
   const t = tasks.find(x => x.id === id);
   if (!t) return false;
   if (on) t.deletedAt = Date.now(); else delete t.deletedAt;
@@ -499,19 +526,19 @@ ipcMain.handle('trash-task', (e, id, on) => {
 
 // 작업 기록 삭제 (카드의 🗑 버튼)
 ipcMain.handle('remove-task', (e, id) => {
-  saveJson(TASKS, loadJson(TASKS, []).filter(t => t.id !== id));
+  saveJson(TASKS, loadTasks().filter(t => t.id !== id));
 });
 
 // 작업에 색 라벨 저장
 ipcMain.handle('set-task-label', (e, id, label) => {
-  const tasks = loadJson(TASKS, []);
+  const tasks = loadTasks();
   const t = tasks.find(x => x.id === id);
   if (t) { t.label = label; saveJson(TASKS, tasks); }
 });
 
 // 작업에 메모 저장(200자까지, 비우면 지운다)
 ipcMain.handle('set-task-note', (e, id, note) => {
-  const tasks = loadJson(TASKS, []);
+  const tasks = loadTasks();
   const t = tasks.find(x => x.id === id);
   if (!t) return false;
   const n = String(note || '').trim().slice(0, 200);
@@ -560,11 +587,11 @@ ipcMain.handle('open-path', (e, p) => shell.showItemInFolder(p));
 ipcMain.handle('save-link', async (e, { id, url } = {}) => {
   if (typeof id !== 'string' || !/^[\w-]{8,64}$/.test(id) || !isWebUrl(url) || url.length > 4000) return null;
   const record = { id, url, mode: 'auto', status: 'saved', count: 0, bytes: 0, at: new Date().toISOString() };
-  const put = () => { const tasks = loadJson(TASKS, []); saveJson(TASKS, [record, ...tasks.filter(t => t.id !== id)].slice(0, 500)); };
+  const put = () => { const tasks = loadTasks(); saveJson(TASKS, [record, ...tasks.filter(t => t.id !== id)].slice(0, 500)); };
   put(); // 제목을 못 읽어도 링크는 남는다
   const meta = await linkMeta.fetchMeta(url).catch(() => null);
   if (!meta) return null;
-  const tasks = loadJson(TASKS, []);
+  const tasks = loadTasks();
   const cur = tasks.find(t => t.id === id);
   if (cur && cur.status === 'saved') { // 그새 받기를 눌렀으면 받기 기록을 덮지 않는다
     Object.assign(cur, { title: meta.title, thumbUrl: meta.thumb, playUrl: meta.playUrl });
@@ -701,9 +728,13 @@ function setupLoginSession(ses) {
   if (loginSessionReady) return;
   loginSessionReady = true;
   ses.setUserAgent(DESKTOP_UA);
-  // 앱 열기(intent:, instagram: 같은 외부 프로그램 호출)는 전부 거절 — 로그인은 창 안에서만
-  ses.setPermissionRequestHandler((_wc, permission, cb) => cb(permission !== 'openExternal'));
-  ses.setPermissionCheckHandler((_wc, permission) => permission !== 'openExternal');
+  lockPermissions(ses);
+}
+// 로그인 창은 아무 사이트로나 갈 수 있어서 허용 목록만 연다. 앱 열기(intent:, instagram: 같은 외부 프로그램 호출)도 여기서 거절된다.
+const ALLOWED_PERMS = new Set(['fullscreen', 'clipboard-sanitized-write']);
+function lockPermissions(ses) {
+  ses.setPermissionRequestHandler((_wc, permission, cb) => cb(ALLOWED_PERMS.has(permission)));
+  ses.setPermissionCheckHandler((_wc, permission) => ALLOWED_PERMS.has(permission));
 }
 engine.setThreadsHandler(require('./threads-browser').createThreadsHandler({ BrowserWindow, session, userAgent: DESKTOP_UA }));
 engine.setXHandler(require('./x-browser').createXHandler({ BrowserWindow, session, userAgent: DESKTOP_UA }));
@@ -801,10 +832,13 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
     count: result.count, bytes: result.bytes, thumb: result.thumb, file: result.file,
     documentFile: result.documentFile, textCount: result.textCount, mediaCount: result.mediaCount,
     error: result.error, needsLogin: !!result.needsLogin, summary: result.summary, reportFile: result.reportFile, at: new Date().toISOString() };
-  const tasks = loadJson(TASKS, []);
-  const prev = tasks.find(t => t.id === jobId);
-  if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
-  saveJson(TASKS, [record, ...tasks.filter(t => t.id !== jobId)].slice(0, 500)); // 다시 받기가 기록을 두 줄로 만들지 않게
+  try {
+    const tasks = loadTasks();
+    const prev = tasks.find(t => t.id === jobId);
+    // 화면과 같게: 새 정보가 없으면 예전 값을 둔다(다시 받기가 실패해도 썸네일·[폴더 열기]가 사라지지 않게)
+    if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note', 'thumb', 'file', 'documentFile']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
+    saveJson(TASKS, [record, ...tasks.filter(t => t.id !== jobId)].slice(0, 500)); // 다시 받기가 기록을 두 줄로 만들지 않게
+  } catch (err) { log('기록 저장 실패(받은 결과는 그대로 알림)', err.message); } // 다 받은 작업이 '실패' 카드가 되지 않게
 
   if (settings.notify && status !== 'canceled' && Notification.isSupported()) {
     new Notification({ title: status === 'done' ? '다운로드 완료' : '다운로드 끝(일부/실패)',
