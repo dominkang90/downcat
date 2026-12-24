@@ -84,6 +84,8 @@ function loadTasks() {
   return Array.isArray(x) ? x.filter(t => t && typeof t.id === 'string') : [];
 }
 
+const store = require('./task-store'); // 기록 목록 규칙(대기 작업 저장·복구·휴지통)
+
 // 설정 한 덩어리로 관리(기본값 + 저장된 값 병합).
 const DEFAULTS = {
   outDir: app.isPackaged ? path.join(app.getPath('downloads'), '받냥이') : path.join(__dirname, 'downloads'),
@@ -110,6 +112,8 @@ function saveCfg() {
 }
 let mainWin = null;
 const jobs = {}; // jobId -> AbortController (실행 중인 다운로드, 취소용)
+const jobEnds = {}; // jobId -> 끝나면 풀리는 약속(화면을 새로 고쳐 같은 작업이 다시 오면 앞의 것이 끝난 뒤 시작)
+const userCanceled = new Set(); // 사용자가 직접 취소한 작업(앱이 꺼지며 멈춘 것과 구분)
 
 // 도구 관리자: yt-dlp·gallery-dl·ffmpeg·aria2 자동 설치/업데이트(해시 확인 후). Windows에서만 켜진다.
 // net.fetch = 크롬과 같은 네트워크(시스템 프록시 설정을 따름).
@@ -392,7 +396,11 @@ async function askPair(extensionId) {
 }
 // 앱을 닫으면 진행 중이던 다운로드 프로세스도 같이 끝낸다 (윈도우는 자식 프로세스가 저절로 안 죽음).
 // ponytail: yt-dlp가 띄운 ffmpeg 손자 프로세스까지는 못 죽임 — 병합 몇 초짜리라 감수
-app.on('before-quit', () => { for (const id in jobs) jobs[id].abort(); if (bridgeServer) bridgeServer.close(); tools.stop(); });
+app.on('before-quit', () => {
+  const ids = Object.keys(jobs).filter(id => !userCanceled.has(id));
+  if (ids.length) try { saveJson(TASKS, store.pause(loadTasks(), ids)); } catch (e) { log('종료 전 대기 기록 실패', e.message); }
+  for (const id in jobs) jobs[id].abort(); if (bridgeServer) bridgeServer.close(); tools.stop();
+});
 
 // 클립보드 감시: autoClip이 켜져 있으면 새 URL이 복사될 때 창에 알려 자동 추가.
 let lastClip = '';
@@ -440,24 +448,42 @@ ipcMain.handle('set-settings', (e, patch) => {
 // 확인이 실패하면 조용히 넘어가고 다음에 켤 때 다시 본다.
 const appUpdate = require('./app-update');
 const newerVersion = () => { const u = settings.appUpdate; return u && appUpdate.isNewer(u.latest, app.getVersion()) ? u.latest : null; };
-ipcMain.handle('app-update', async () => {
-  if (Date.now() - ((settings.appUpdate || {}).checkedAt || 0) >= appUpdate.DAY) {
+async function checkAppUpdate() {
+  if (appUpdate.due(settings.appUpdate, Date.now())) {
     try { settings.appUpdate = { ...await appUpdate.check((u, o) => net.fetch(u, o)), checkedAt: Date.now() }; saveCfg(); }
     catch (e) { log('새 버전 확인 실패', String(e.message || e)); }
   }
   const latest = newerVersion();
-  if (latest && !updatePrompted && mainWin && !mainWin.isDestroyed()) { // 켤 때마다 한 번만 묻는다. [나중에]를 고르면 알림 띠가 남는다.
-    updatePrompted = true;
-    dialog.showMessageBox(mainWin, {
-      type: 'info', title: '받냥이 업데이트', message: `새 버전 ${latest}이 나왔어요`,
-      detail: IS_MAC ? '받는 페이지를 열어 드려요. 새 dmg를 받아 응용 프로그램 폴더에 덮어쓰면 끝나요.'
-        : '지금 업데이트하면 새 버전을 받아 설치하고 받냥이를 다시 켭니다.\n받는 중인 파일이 있으면 끝난 뒤에 눌러 주세요.',
-      buttons: [IS_MAC ? '받는 페이지 열기' : '지금 업데이트', '나중에'], defaultId: 0, cancelId: 1,
-    }).then((r) => { if (r.response === 0) installUpdate(latest); });
-  }
+  if (latest) promptUpdate(latest);
   return latest ? { latest } : null;
-});
-let updatePrompted = false, updating = false, progressHooked = false;
+}
+ipcMain.handle('app-update', () => checkAppUpdate());
+// 트레이에 며칠씩 켜 두면 창이 새로 열리지 않아 확인할 기회가 없었다. 한 시간마다 하루가 지났는지 본다(잠자기에서 깬 뒤에도 맞게).
+setInterval(async () => {
+  if (!appUpdate.due(settings.appUpdate, Date.now())) return;
+  const u = await checkAppUpdate();
+  if (u && mainWin && !mainWin.isDestroyed()) mainWin.webContents.send('app-update-found', u); // 창 위쪽 알림 띠
+}, appUpdate.HOUR);
+function promptUpdate(latest) {
+  if (updatePrompted === latest || !mainWin || mainWin.isDestroyed()) return; // 버전마다 한 번만 묻는다. [나중에]를 고르면 알림 띠가 남는다.
+  updatePrompted = latest;
+  if ((!mainWin.isVisible() || mainWin.isMinimized()) && Notification.isSupported()) { // 창을 닫아 둔 동안에는 창을 띄우지 않고 알림만 보낸다
+    updateNote = new Notification({ title: '받냥이 업데이트', body: `새 버전 ${latest}이 나왔어요. 눌러서 업데이트하세요.` });
+    updateNote.on('click', () => { showMain(); askUpdate(latest); });
+    updateNote.show();
+    return;
+  }
+  askUpdate(latest);
+}
+function askUpdate(latest) {
+  dialog.showMessageBox(mainWin, {
+    type: 'info', title: '받냥이 업데이트', message: `새 버전 ${latest}이 나왔어요`,
+    detail: IS_MAC ? '받는 페이지를 열어 드려요. 새 dmg를 받아 응용 프로그램 폴더에 덮어쓰면 끝나요.'
+      : '지금 업데이트하면 새 버전을 받아 설치하고 받냥이를 다시 켭니다.\n받는 중이거나 대기 중인 작업은 다시 켜진 뒤 자동으로 다시 시작해요.',
+    buttons: [IS_MAC ? '받는 페이지 열기' : '지금 업데이트', '나중에'], defaultId: 0, cancelId: 1,
+  }).then((r) => { if (r.response === 0) installUpdate(latest); });
+}
+let updatePrompted = null, updateNote = null, updating = false, progressHooked = false;
 async function installUpdate(latest) {
   if (updating) return;
   // 맥은 코드서명 인증서 없이 배포해서(ad-hoc) 자동 설치가 서명 검사에서 막힌다. 바로 받는 페이지를 연다.
@@ -475,7 +501,7 @@ async function installUpdate(latest) {
     quitting = true; // 창 닫기(숨기기)가 설치를 막지 않게
     autoUpdater.quitAndInstall(true, true); // 조용히 설치하고 다시 켠다
   } catch (e) {
-    updating = false;
+    updating = false; quitting = false; // 앱이 계속 켜져 있으니 받기 결과도 평소처럼 기록한다
     if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(-1);
     log('한 번에 업데이트 실패 - 받는 페이지를 연다', String((e && e.message) || e));
     shell.openExternal(appUpdate.releaseUrl(latest));
@@ -501,33 +527,35 @@ ipcMain.handle('import-old-data', async (e) => {
 
 // 작업 취소
 ipcMain.handle('cancel-job', (e, jobId) => {
-  if (jobs[jobId]) { jobs[jobId].abort(); return true; }
+  if (jobs[jobId]) { userCanceled.add(jobId); jobs[jobId].abort(); return true; }
   return false;
 });
 
 // 저장된 작업 목록(복원용). 휴지통에서 30일 지난 기록은 이때 지운다(받은 파일은 건드리지 않는다).
 const TRASH_MS = 30 * 86400000;
+let recovered = false; // 받다가 꺼진 작업을 대기로 돌리는 일은 켤 때 한 번만(화면 새로 고침은 꺼진 게 아니다)
 ipcMain.handle('get-tasks', () => {
   const tasks = loadTasks();
   const kept = tasks.filter(t => !(t && t.deletedAt && Date.now() - t.deletedAt > TRASH_MS));
-  if (kept.length !== tasks.length) saveJson(TASKS, kept);
+  const changed = !recovered && store.recover(kept).changed;
+  recovered = true;
+  if (changed || kept.length !== tasks.length) saveJson(TASKS, kept);
   return kept;
 });
 
-// 휴지통에 넣기·되살리기: 기록에 지운 시각만 적거나 지운다
-ipcMain.handle('trash-task', (e, id, on) => {
+// 대기열에 넣은 작업을 바로 기록한다. 다 받기 전에 앱이 꺼져도 다시 켜면 이어서 받는다.
+ipcMain.handle('put-tasks', (e, list) => { saveJson(TASKS, store.put(loadTasks(), list)); });
+
+// 휴지통에 넣기·되살리기: 기록에 지운 시각만 적거나 지운다. 여러 개면 id 배열로 받아 파일은 한 번만 쓴다.
+ipcMain.handle('trash-task', (e, ids, on) => {
   const tasks = loadTasks();
-  const t = tasks.find(x => x.id === id);
-  if (!t) return false;
-  if (on) t.deletedAt = Date.now(); else delete t.deletedAt;
+  if (!store.setTrash(tasks, ids, on)) return false;
   saveJson(TASKS, tasks);
   return true;
 });
 
 // 작업 기록 삭제 (카드의 🗑 버튼)
-ipcMain.handle('remove-task', (e, id) => {
-  saveJson(TASKS, loadTasks().filter(t => t.id !== id));
-});
+ipcMain.handle('remove-task', (e, ids) => { saveJson(TASKS, store.remove(loadTasks(), ids)); });
 
 // 작업에 색 라벨 저장
 ipcMain.handle('set-task-label', (e, id, label) => {
@@ -587,13 +615,13 @@ ipcMain.handle('open-path', (e, p) => shell.showItemInFolder(p));
 ipcMain.handle('save-link', async (e, { id, url } = {}) => {
   if (typeof id !== 'string' || !/^[\w-]{8,64}$/.test(id) || !isWebUrl(url) || url.length > 4000) return null;
   const record = { id, url, mode: 'auto', status: 'saved', count: 0, bytes: 0, at: new Date().toISOString() };
-  const put = () => { const tasks = loadTasks(); saveJson(TASKS, [record, ...tasks.filter(t => t.id !== id)].slice(0, 500)); };
+  const put = () => { const tasks = loadTasks(); saveJson(TASKS, store.cap([record, ...tasks.filter(t => t.id !== id)])); };
   put(); // 제목을 못 읽어도 링크는 남는다
   const meta = await linkMeta.fetchMeta(url).catch(() => null);
   if (!meta) return null;
   const tasks = loadTasks();
   const cur = tasks.find(t => t.id === id);
-  if (cur && cur.status === 'saved') { // 그새 받기를 눌렀으면 받기 기록을 덮지 않는다
+  if (cur && (cur.status === 'saved' || store.isActive(cur))) { // 상태는 그대로 두고 제목·그림만 채운다. 그새 다 받았으면 건드리지 않는다
     Object.assign(cur, { title: meta.title, thumbUrl: meta.thumb, playUrl: meta.playUrl });
     saveJson(TASKS, tasks);
   }
@@ -788,8 +816,12 @@ ipcMain.handle('expand-listing', (e, url) => engine.expandListing(url));
 // 다운로드: 진행 상황은 'job-event' 채널로, 최종 결과만 반환. jobId로 취소 가능.
 ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, extra }) => {
   const send = (ev) => { if (!e.sender.isDestroyed()) e.sender.send('job-event', { jobId, ...ev }); }; // 종료 중 창 사라짐 방어
+  if (jobs[jobId]) { jobs[jobId].abort(); await jobEnds[jobId]; } // 화면을 새로 고쳐 같은 작업이 다시 왔다: 두 번 받지 않게 앞의 것을 멈춘다
   const ac = new AbortController();
   jobs[jobId] = ac;
+  let ended; jobEnds[jobId] = new Promise(r => { ended = r; });
+  try { saveJson(TASKS, store.markDownloading(loadTasks(), { id: jobId, url, mode, extra })); }
+  catch (err) { log('받는 중 기록 실패(받기는 계속)', err.message); }
   // 이 작업이 쓸 도구를 설치하는 중이면, 설치가 끝날 때까지 기다렸다가 받는다(그동안 취소도 가능)
   const need = toolsFor(engine.pickTool(url, mode || 'auto'));
   if (IS_MAC && need && need.includes('ffmpeg')) need.push('ffprobe'); // 맥은 ffprobe를 따로 설치한다
@@ -825,7 +857,10 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
   } finally {
     if (jobCookieFile) { try { fs.rmSync(jobCookieFile, { force: true }); } catch {} } // 민감한 쿠키 파일 즉시 삭제
   }
-  delete jobs[jobId];
+  delete jobs[jobId]; delete jobEnds[jobId];
+  const byUser = userCanceled.delete(jobId);
+  // 앱을 끄거나 업데이트하느라 멈춘 작업: 종료할 때 적은 '대기' 기록을 그대로 둬야 다시 켰을 때 이어서 받는다
+  if (quitting && !byUser && !result.ok) { ended(); return result; }
 
   const status = result.canceled ? 'canceled' : result.ok ? 'done' : (result.count > 0 ? 'partial' : 'fail');
   const record = { id: jobId, url, mode, tool: result.tool, status,
@@ -837,8 +872,9 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
     const prev = tasks.find(t => t.id === jobId);
     // 화면과 같게: 새 정보가 없으면 예전 값을 둔다(다시 받기가 실패해도 썸네일·[폴더 열기]가 사라지지 않게)
     if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note', 'thumb', 'file', 'documentFile']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
-    saveJson(TASKS, [record, ...tasks.filter(t => t.id !== jobId)].slice(0, 500)); // 다시 받기가 기록을 두 줄로 만들지 않게
+    saveJson(TASKS, store.cap([record, ...tasks.filter(t => t.id !== jobId)])); // 다시 받기가 기록을 두 줄로 만들지 않게
   } catch (err) { log('기록 저장 실패(받은 결과는 그대로 알림)', err.message); } // 다 받은 작업이 '실패' 카드가 되지 않게
+  ended();
 
   if (settings.notify && status !== 'canceled' && Notification.isSupported()) {
     new Notification({ title: status === 'done' ? '다운로드 완료' : '다운로드 끝(일부/실패)',

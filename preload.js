@@ -8,11 +8,12 @@ contextBridge.exposeInMainWorld('api', {
   download: (jobId, url, mode, useCookie, thumbnail, extra) => ipcRenderer.invoke('download', { jobId, url, mode, useCookie, thumbnail, extra }),
   expandListing: (url) => ipcRenderer.invoke('expand-listing', url),
   cancelJob: (jobId) => ipcRenderer.invoke('cancel-job', jobId),
+  putTasks: (list) => ipcRenderer.invoke('put-tasks', list),
   getTasks: () => ipcRenderer.invoke('get-tasks'),
   setTaskLabel: (id, label) => ipcRenderer.invoke('set-task-label', id, label),
   setTaskNote: (id, note) => ipcRenderer.invoke('set-task-note', id, note),
-  removeTask: (id) => ipcRenderer.invoke('remove-task', id),
-  trashTask: (id, on) => ipcRenderer.invoke('trash-task', id, !!on),
+  removeTask: (ids) => ipcRenderer.invoke('remove-task', ids),        // id 하나 또는 배열
+  trashTask: (ids, on) => ipcRenderer.invoke('trash-task', ids, !!on), // id 하나 또는 배열
   getOutDir: () => ipcRenderer.invoke('get-outdir'),
   pickFolder: () => ipcRenderer.invoke('pick-folder'),
   openFolder: () => ipcRenderer.invoke('open-folder'),
@@ -28,6 +29,7 @@ contextBridge.exposeInMainWorld('api', {
   openExtInstaller: () => ipcRenderer.invoke('open-ext-installer'),
   appUpdate: () => ipcRenderer.invoke('app-update'),
   openAppUpdate: () => ipcRenderer.invoke('open-app-update'),
+  onAppUpdate: (cb) => ipcRenderer.on('app-update-found', (_e, u) => cb(u)),
   importOldData: () => ipcRenderer.invoke('import-old-data'),
   toolsStatus: () => ipcRenderer.invoke('tools-status'),
   updateTools: () => ipcRenderer.invoke('tools-update-all'),
