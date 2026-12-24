@@ -11,9 +11,9 @@ function isThreadsUrl(value) {
 function parsePostUrl(value) {
   if (!isThreadsUrl(value)) throw new Error('올바른 https Threads 게시물 주소를 넣어주세요.');
   const u = new URL(value);
-  const m = u.pathname.match(/^\/@[a-z0-9._]+\/post\/([a-z0-9_-]+)\/?$/i) || u.pathname.match(/^\/t\/([a-z0-9_-]+)\/?$/i);
+  const m = u.pathname.match(/^\/@[a-z0-9._]+\/post\/([a-z0-9_-]+)(?:\/media)?\/?$/i) || u.pathname.match(/^\/t\/([a-z0-9_-]+)\/?$/i);
   if (!m) throw new Error('개별 게시물 주소 형식을 확인해주세요.');
-  return { code: m[1], url: 'https://www.threads.com' + u.pathname.replace(/\/$/, '') };
+  return { code: m[1], url: 'https://www.threads.com' + u.pathname.replace(/\/$/, '').replace(/\/media$/i, '') }; // 사진을 크게 볼 때의 /media는 같은 게시물
 }
 function parseTargetUrl(value) {
   if (!isThreadsUrl(value)) throw new Error('올바른 https Threads 주소를 넣어주세요.');

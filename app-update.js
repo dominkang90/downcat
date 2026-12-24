@@ -3,6 +3,9 @@
 // 여기서는 새 버전이 있는지만 본다. 받아서 설치하는 일은 main.js의 installUpdate(electron-updater)가 한다.
 const REPO = 'dominkang90/downcat';
 const DAY = 24 * 60 * 60 * 1000;
+const HOUR = 60 * 60 * 1000;
+// 마지막 확인에서 하루가 지났는가. 컴퓨터 시계가 뒤로 바뀌어 '미래에 확인함'이 됐으면 다시 확인한다.
+function due(state, now) { const at = (state || {}).checkedAt || 0; return now - at >= DAY || at > now; }
 
 // "v0.2.8" → [0,2,8,1]. 꼬리표가 붙은 판(0.2.7-youtube.1)은 같은 숫자의 정식판보다 낮게 본다.
 function parse(v) {
@@ -25,4 +28,4 @@ async function check(fetch) {
   if (!res.ok) throw new Error('HTTP ' + res.status);
   return { latest: String((await res.json()).tag_name || '') };
 }
-module.exports = { DAY, isNewer, releaseUrl, check };
+module.exports = { DAY, HOUR, due, isNewer, releaseUrl, check };

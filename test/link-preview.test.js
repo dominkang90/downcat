@@ -69,5 +69,5 @@ test('작은 창은 받기 창의 window.api를 받지 않고, 허용한 플레�
 
 test('다시 받기·담아 둔 링크 받기는 기록을 두 줄로 만들지 않는다', () => {
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-  assert.match(main, /saveJson\(TASKS, \[record, \.\.\.tasks\.filter\(t => t\.id !== jobId\)\]/);
+  assert.match(main, /saveJson\(TASKS, store\.cap\(\[record, \.\.\.tasks\.filter\(t => t\.id !== jobId\)\]/);
 });

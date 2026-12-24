@@ -111,7 +111,7 @@ function harness(overrides = {}) {
     getSettings: async () => ({ parallel: 1 }), setSettings() {}, getCookieFile: async () => '', getTasks: async () => [],
     toolsStatus: async () => [], onToolsChanged() {}, onJobEvent: f => { cb.job = f; }, onClipboardUrl() {}, onBridgeJob() {},
     download: () => new Promise(() => {}), publishState: s => published.push(s), onPopCommand: f => { cb.pop = f; },
-    trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: id => calls.push(['remove', id]), ...overrides,
+    trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: ids => calls.push(['remove', ...ids]), ...overrides,
   };
   const context = vm.createContext({ window: { api }, document: { getElementById: id => elements.get(id), createElement: t => new Element(t), addEventListener() {} },
     URL, console, setTimeout() {}, localStorage: (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)) }; })(), crypto: { randomUUID: () => 'new' }, alert() {}, confirm: () => false });
@@ -431,7 +431,7 @@ test('점검 0.8.0: 탭을 바꾸면 고른 것이 풀리고, 영구히 지우�
     { id: 'live1', url: 'https://example.com/a', status: 'done', count: 1 },
     { id: 'run1', url: 'https://example.com/b', status: 'done', count: 1 },
     { id: 'tr1', url: 'https://example.com/c', status: 'done', count: 1, deletedAt: Date.now() },
-  ], removeTask: async (id) => { removed.push(id); } });
+  ], removeTask: async (ids) => { removed.push(...ids); } });
   await settle();
   h.evaluate("setTab('all'); setPicking(true); picked.add('live1'); picked.add('run1'); setTab('trash')");
   assert.equal(h.evaluate('picked.size'), 0);
@@ -449,4 +449,79 @@ test('점검 0.8.0: 받는 중이거나 휴지통에 있는 작업은 다시 대
   h.evaluate("startOne(taskList.find(t => t.id === 'a')); startOne(taskList.find(t => t.id === 'b'))");
   assert.equal(h.evaluate('queue.length'), 0);
   assert.equal(h.evaluate("taskList.find(t => t.id === 'b').status"), 'fail');
+});
+
+// ── 0.8.2 ──
+test('0.8.2: 다시 켜면 받다 만 작업을 먼저 넣은 것부터 이어 받는다', async () => {
+  const got = [];
+  const h = harness({ getSettings: async () => ({ parallel: 5 }), download: (id) => { got.push(id); return new Promise(() => {}); }, getTasks: async () => [
+    { id: 'c', url: 'https://example.com/c', status: 'queued' },
+    { id: 'x', url: 'https://example.com/x', status: 'canceled' },
+    { id: 'b', url: 'https://example.com/b', status: 'downloading' },
+    { id: 'a', url: 'https://example.com/a', status: 'queued' },
+  ] });
+  await settle(); await settle();
+  assert.deepEqual(got, ['a', 'b', 'c']);
+  assert.equal(h.evaluate("taskList.find(t => t.id === 'x').status"), 'canceled'); // 사용자가 취소한 것은 다시 받지 않는다
+});
+
+test('0.8.2: 대기열에 넣고 취소하는 순간을 바로 기록으로 보낸다', async () => {
+  const puts = [];
+  const h = harness({ putTasks: async (list) => { puts.push(list.map(t => t.url + ' ' + t.status).join()); } });
+  await settle();
+  h.evaluate("addTasks(['https://example.com/1', 'https://example.com/2'], 'auto')");
+  h.evaluate("cancelTask(taskList.find(t => t.url.endsWith('/2')))");
+  assert.deepEqual(puts, ['https://example.com/1 queued,https://example.com/2 queued', 'https://example.com/2 canceled']);
+});
+
+test('0.8.2: 여러 기록을 휴지통에 넣고 되살릴 때 요청은 한 번씩만 보낸다', async () => {
+  const sent = [];
+  const h = harness({ trashTask: (ids, on) => sent.push([].concat(ids).join() + ' ' + on), getTasks: async () =>
+    ['a', 'b', 'c'].map(id => ({ id, url: 'https://example.com/' + id, status: 'done', count: 1 })) });
+  await settle();
+  h.evaluate('trashMany(taskList.slice()); restoreMany(taskList.slice())');
+  assert.deepEqual(sent, ['a,b,c true', 'a,b,c false']);
+});
+
+test('0.8.2: 메모를 쓰는 중에 목록을 다시 그려도 쓰던 칸과 글자가 남는다', async () => {
+  const notes = [];
+  const h = harness({ setTaskNote: (id, n) => notes.push(id + ':' + n), getTasks: async () => [
+    { id: 'a', url: 'https://example.com/a', status: 'done', count: 1 },
+    { id: 'b', url: 'https://example.com/b', status: 'done', count: 1 },
+  ] });
+  await settle();
+  h.evaluate("globalThis.ed = editNote(els.a, taskList.find(t => t.id === 'a')); ed.input.value = '쓰는 중'; render()");
+  assert.equal(h.evaluate("els.a.querySelector('.note').children.includes(ed.input)"), true);
+  assert.deepEqual(notes, []); // 아직 끝내지 않았다
+  h.evaluate("ed.input.onkeydown({ key: 'Enter' })");
+  assert.deepEqual(notes, ['a:쓰는 중']);
+  // 검색으로 카드가 사라지면 쓰던 데까지 저장한다
+  h.evaluate("globalThis.ed = editNote(els.b, taskList.find(t => t.id === 'b')); ed.input.value = '중간까지'; $('filter').value = 'example.com/a'; render()");
+  assert.deepEqual(notes, ['a:쓰는 중', 'b:중간까지']);
+});
+
+test('0.8.2: 목록을 한 번 그릴 때 탭 줄은 한 번만 그린다', async () => {
+  const h = harness({ getTasks: async () => Array.from({ length: 50 }, (_, i) => ({ id: 't' + i, url: 'https://example.com/' + i, status: 'done', count: 1 })) });
+  await settle();
+  assert.equal(h.evaluate('(() => { let n = 0; const old = renderTabs; renderTabs = () => { n++; old(); }; render(); return n; })()'), 1);
+});
+
+test('0.8.2: 모음에서 늦게 도착한 예전 결과가 새 결과를 덮지 않는다', async () => {
+  const wait = [];
+  const h = harness({ listGallery: () => new Promise(r => wait.push(r)) });
+  await settle();
+  h.evaluate('renderGallery(); renderGallery()');
+  const item = (n) => ({ path: `C:\\d\\${n}.mp4`, name: n + '.mp4', url: 'file:///x', type: 'video' });
+  wait[1]([item(1), item(2)]); await settle();
+  wait[0]([item(1)]); await settle();
+  assert.equal(h.elements.get('gallery-count').textContent, '2개');
+});
+
+test('0.8.2: 켜 둔 동안 새 버전이 나오면 알림 띠를 띄운다', async () => {
+  let push;
+  const h = harness({ onAppUpdate: (f) => { push = f; } });
+  await settle();
+  push({ latest: 'v9.9.9' });
+  assert.match(h.elements.get('updatebanner').textContent, /v9\.9\.9/);
+  assert.equal(h.elements.get('updatebanner').hidden, false);
 });

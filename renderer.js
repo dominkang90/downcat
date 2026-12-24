@@ -127,8 +127,11 @@ function buildAlbums(items) {
     bar.appendChild(b);
   }
 }
+let gallerySeq = 0;
 async function renderGallery() {
+  const my = ++gallerySeq;
   const all = await window.api.listGallery();
+  if (my !== gallerySeq) return; // 그새 폴더를 바꿨거나 새로 고쳤다. 늦게 온 결과로 덮지 않는다
   buildAlbums(all);
   const items = galleryAlbum == null ? all : all.filter(it => albumOf(it.path) === galleryAlbum);
   $('gallery-count').textContent = `${items.length}개`;
@@ -211,7 +214,9 @@ function profileCountText(t) {
   if (p.phase === 'downloading' && p.total != null) return `게시물 ${p.current ?? 0}/${p.total}개`;
   return `게시물 ${p.discovered ?? 0}개 확인`;
 }
-function fillCard(li, t) {
+function fillCard(li, t) { paintCard(li, t); refreshSide(); }
+// 카드만 그린다. 목록 전체를 그릴 때는 탭 줄·팝업 요약을 마지막에 한 번만 고친다(카드마다 하면 기록 수의 제곱으로 느려진다).
+function paintCard(li, t) {
   if (li._raf) { globalThis.cancelAnimationFrame?.(li._raf); li._raf = 0; li._shownPct = undefined; } // 남은 % 애니메이션이 새 상태를 덮지 않게
   li.className = 'task ' + t.status;
   li.title = t.url;
@@ -226,7 +231,8 @@ function fillCard(li, t) {
   li.querySelector('.cnt').textContent = fileCountText(t);
   li.querySelector('.sz').textContent = t.bytes ? fmtSize(t.bytes) : '';
   const note = li.querySelector('.note');
-  note.textContent = t.note || ''; note.hidden = !t.note;
+  if (noteEdit?.t === t) mountNote(note); // 쓰는 중인 메모 칸은 카드를 다시 그려도 그대로 옮겨 단다
+  else { note.textContent = t.note || ''; note.hidden = !t.note; }
   const bar = li.querySelector('.bar');
   bar.classList.toggle('indet', t.status === 'downloading' && !t._pct);
   if (t.status === 'done') bar.style.width = '100%';
@@ -261,7 +267,7 @@ function fillCard(li, t) {
   } else if (t.status === 'downloading') {
     right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
   } else if (t.status === 'queued') {
-    right.appendChild(mkBtn('x', '대기 취소', () => { t.status = 'canceled'; fillCard(li, t); }));
+    right.appendChild(mkBtn('x', '대기 취소', () => cancelTask(t)));
   } else {
     // 못 받은 카드에는 폴더 버튼을 두지 않는다(열어도 빈 폴더라 헷갈림)
     const f = t.status === 'fail' ? null : (t.file || t.thumb || t.documentFile);
@@ -277,7 +283,6 @@ function fillCard(li, t) {
     if (t.status !== 'done') right.appendChild(mkBtn('retry', t.status === 'partial' ? '빠진 것 다시' : '다시 받기', () => startOne(t)));
     right.appendChild(mkBtn('trash', '휴지통으로 (받은 파일은 남음)', () => removeCard(t)));
   }
-  refreshSide();
   // 색 라벨 점
   const ld = li.querySelector('.labeldot');
   const paintLabel = () => { // 색이 없으면 카드에 마우스를 올렸을 때만 빈 점이 보인다
@@ -346,12 +351,16 @@ function trashMany(list) {
   list = list.filter(t => !t.deletedAt && !isActive(t));
   if (!list.length) return;
   const now = Date.now();
-  for (const t of list) { t.deletedAt = now; window.api.trashTask(t.id, true); }
+  for (const t of list) t.deletedAt = now;
+  window.api.trashTask(list.map(t => t.id), true); // 한 번에 보내 파일도 한 번만 쓴다
   picked.clear(); render();
   toast(`${list.length}개를 휴지통으로 옮겼어요`, { label: '되돌리기', run: () => restoreMany(list) });
 }
 function restoreMany(list) {
-  for (const t of list) { if (!t.deletedAt) continue; delete t.deletedAt; window.api.trashTask(t.id, false); }
+  list = list.filter(t => t.deletedAt);
+  if (!list.length) return;
+  for (const t of list) delete t.deletedAt;
+  window.api.trashTask(list.map(t => t.id), false);
   render();
 }
 // 지운 카드의 그림이 '휴지통' 탭으로 날아가고, 닿으면 탭이 톡 튄다.
@@ -376,9 +385,11 @@ function restoreCard(t) {
 }
 function purgeCards(list) {
   list = list.filter(t => t.deletedAt && !isActive(t)); // 휴지통에 있는 것만 영구히 지운다
+  if (!list.length) return;
   const ids = new Set(list.map(t => t.id));
   taskList = taskList.filter(x => !ids.has(x.id));
-  for (const id of ids) { delete els[id]; window.api.removeTask(id); }
+  for (const id of ids) delete els[id];
+  window.api.removeTask([...ids]);
   render();
 }
 
@@ -452,8 +463,24 @@ function toast(msg, action, ms = 5000) {
 function hideToast() { const el = $('toast'); if (el) el.hidden = true; }
 
 // ── 메모: 카드 아래 한 줄. 연필을 누르면 그 자리에서 고치고 Enter로 저장, Esc로 취소 ──
+let noteEdit = null; // 지금 고치는 메모 { t, input, finish, hold }
+function mountNote(box) {
+  box.hidden = false;
+  if (box.replaceChildren) box.replaceChildren(noteEdit.input); else box.appendChild(noteEdit.input);
+}
+// 카드를 다시 그리는 동안 쓰던 메모를 지킨다: 칸이 잠깐 떨어지며 나는 blur는 무시하고, 다 그린 뒤 커서를 되돌린다.
+function keepNote(draw) {
+  const ed = noteEdit;
+  if (!ed || ed.hold) return draw();
+  const { selectionStart: a, selectionEnd: b } = ed.input, focused = document.activeElement === ed.input;
+  ed.hold = true;
+  try { draw(); } finally { ed.hold = false; }
+  if (!els[ed.t.id]) ed.finish(true); // 탭·검색 때문에 카드가 안 보이게 됐으면 쓰던 데까지 저장한다
+  else if (focused) { ed.input.focus?.(); ed.input.setSelectionRange?.(a, b); }
+}
 function noteBtn(li, t) { return mkBtn('note', t.note ? '메모 고치기' : '메모 달기', () => editNote(li, t)); }
 function editNote(li, t) {
+  noteEdit?.finish(true); // 다른 카드의 메모를 쓰던 중이면 먼저 저장
   const box = li.querySelector('.note');
   const input = document.createElement('input');
   input.className = 'noteedit'; input.value = t.note || ''; input.maxLength = 200;
@@ -461,14 +488,15 @@ function editNote(li, t) {
   let done = false;
   const finish = (save) => {
     if (done) return; done = true;
+    noteEdit = null;
     if (save) { t.note = input.value.trim(); window.api.setTaskNote(t.id, t.note); }
-    fillCard(li, t);
+    fillCard(els[t.id] || li, t);
   };
   input.onkeydown = (e) => { e.stopPropagation?.(); if (e.isComposing || e.keyCode === 229) return; if (e.key === 'Enter') finish(true); else if (e.key === 'Escape') finish(false); };
-  input.onblur = () => finish(true);
+  input.onblur = () => { if (!noteEdit?.hold) finish(true); };
   input.onclick = (e) => e.stopPropagation?.();
-  box.hidden = false;
-  if (box.replaceChildren) box.replaceChildren(input); else box.appendChild(input);
+  noteEdit = { t, input, finish, hold: false };
+  mountNote(box);
   input.focus?.();
   return { finish, input };
 }
@@ -582,6 +610,13 @@ function revisitCheck() {
 
 // ── 새 버전 소식: 업데이트하면 한 번 알려 주고, 위쪽 버전 글자를 누르면 언제든 다시 본다 ──
 const NEWS = [
+  { v: '0.8.2', items: [
+    '받는 중이거나 대기 중에 앱을 꺼도 다시 켜면 이어서 받아요',
+    '여러 기록을 휴지통에 넣거나 지울 때 훨씬 빨라졌어요',
+    '메모를 쓰는 중에 목록이 바뀌어도 쓰던 글이 남아요',
+    '앱을 며칠씩 켜 두어도 새 버전을 하루 한 번 확인해요',
+    'Threads에서 사진을 크게 본 주소(/media)도 받아요',
+  ] },
   { v: '0.8.1', items: [
     '특수한 링크로 앱 안에서 스크립트가 실행될 수 있던 문제를 막았어요',
     '고르기에서 안 보이는 기록까지 지워질 수 있던 문제를 고쳤어요',
@@ -732,7 +767,7 @@ function needText(t) {
 }
 function cancelTask(t) {
   if (t.status === 'downloading') window.api.cancelJob(t.id);
-  else if (t.status === 'queued') { t.status = 'canceled'; if (els[t.id]) fillCard(els[t.id], t); else refreshSide(); }
+  else if (t.status === 'queued') { t.status = 'canceled'; putTasks([t]); if (els[t.id]) fillCard(els[t.id], t); else refreshSide(); }
 }
 async function loginThenRetry(t) {
   const typed = $('url').value;
@@ -770,7 +805,8 @@ function publishState(force) { // 메뉴바 팝업·아이콘이 볼 요약. 자
 function refreshSide(force) { renderTabs(); publishState(force); }
 
 // 정렬 + 검색 반영해 목록 전체 다시 그림
-function render() {
+function render() { keepNote(drawList); }
+function drawList() {
   stopHover(); // 카드를 새로 그리면 재생 중이던 미리보기도 함께 사라진다
   const q = $('filter').value.trim().toLowerCase();
   const sort = $('sort').value;
@@ -788,7 +824,7 @@ function render() {
   for (const t of list) {
     const li = document.createElement('li');
     li.innerHTML = cardHtml(t);
-    fillCard(li, t);
+    paintCard(li, t);
     tasksEl.appendChild(li);
     els[t.id] = li;
   }
@@ -817,12 +853,13 @@ async function pump() {
     max = (await window.api.getSettings()).parallel || 1;
   } catch {
     // 설정을 읽지 못하면 시작할 수 없다. 대기 표시로 남기지 않고 다시 시도할 수 있게 마감한다.
-    for (const t of queue.splice(0)) {
-      if (t.status !== 'queued') continue;
+    const stuck = queue.splice(0).filter(t => t.status === 'queued');
+    for (const t of stuck) {
       t.status = 'fail';
       t.error = '설정을 불러오지 못했습니다. 앱 연결을 확인한 뒤 다시 받기를 눌러 주세요.';
       if (els[t.id]) fillCard(els[t.id], t);
     }
+    putTasks(stuck);
     return;
   }
   while (running < max && queue.length) {
@@ -832,6 +869,10 @@ async function pump() {
     runOne(t).finally(() => { running--; pump(); });
   }
 }
+// 대기열의 변화를 바로 기록에 남긴다(앱이 꺼져도 다시 켜면 이어서 받게). 못 적어도 받기는 계속한다.
+function putTasks(list) {
+  window.api.putTasks?.(list.map(t => ({ id: t.id, url: t.url, mode: t.mode, status: t.status, error: t.error, extra: t.extra })))?.catch?.(() => {});
+}
 function startOne(t) { // 새 작업·다시 받기 → 대기열에 넣는다
   if (isActive(t) || t.deletedAt) return;
   t.status = 'queued'; t.count = 0; t.bytes = 0; t._pct = 0;
@@ -839,6 +880,7 @@ function startOne(t) { // 새 작업·다시 받기 → 대기열에 넣는다
   t.summary = ''; t._profile = null; t.error = ''; t.needsLogin = false;
   t.documentFile = null; t.textCount = null; t.mediaCount = null;
   if (els[t.id]) fillCard(els[t.id], t); else render();
+  putTasks([t]);
   queue.push(t); pump();
 }
 async function runOne(t) {
@@ -868,6 +910,7 @@ async function runOne(t) {
 function addTasks(urls, mode) {
   const tasks = urls.map((url) => ({ id: crypto.randomUUID(), url, mode, status: 'queued', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++ }));
   taskList.unshift(...tasks);
+  putTasks(tasks);
   queue.push(...tasks);
   followNew(tasks[0]);
   render();
@@ -919,7 +962,7 @@ function keepLinks() {
     window.api.saveLink(t.id, url).then((m) => {
       if (!m || t.status !== 'saved') return;
       Object.assign(t, { title: m.title || null, thumbUrl: m.thumb || null, playUrl: m.playUrl || null });
-      const li = els[t.id]; if (li) { li.innerHTML = cardHtml(t); fillCard(li, t); }
+      const li = els[t.id]; if (li) keepNote(() => { li.innerHTML = cardHtml(t); fillCard(li, t); });
     }).catch(() => {});
   }
   render();
@@ -997,6 +1040,7 @@ window.api.onBridgeJob((job) => {
   const t = { id: crypto.randomUUID(), url: job.url, mode: job.mode || 'auto',
     status: 'queued', count: 0, bytes: 0, thumb: null, _pct: 0, _seq: seq++,
     extra: Object.keys(extra).length ? extra : null };
+  putTasks([t]);
   taskList.unshift(t); queue.push(t); followNew(t); render(); pump();
 });
 
@@ -1037,13 +1081,15 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && picking && !document.querySelector?.('dialog[open]')) setPicking(false);
 });
 // 새 버전 알림 띠: 누르면 받아서 설치하고 다시 켠다(안 되면 받는 페이지가 열린다)
-(window.api.appUpdate?.() ?? Promise.resolve(null)).then((u) => { // 알림은 덤: 연결이 없어도 화면은 그대로 뜬다
+function showUpdate(u) {
   if (!u) return;
   const el = $('updatebanner');
   el.textContent = `새 버전 ${u.latest}이 나왔어요 · 눌러서 업데이트`;
   el.onclick = () => { el.textContent = `새 버전 ${u.latest} 받는 중… 끝나면 받냥이가 다시 켜져요`; window.api.openAppUpdate?.(); };
   el.hidden = false;
-}).catch(() => {});
+}
+(window.api.appUpdate?.() ?? Promise.resolve(null)).then(showUpdate).catch(() => {}); // 알림은 덤: 연결이 없어도 화면은 그대로 뜬다
+window.api.onAppUpdate?.(showUpdate); // 켜 둔 동안 새 버전이 나왔을 때
 window.api.toolsStatus().then(renderToolBanner);
 window.api.onToolsChanged(renderToolBanner);
 
@@ -1062,11 +1108,16 @@ window.api.onPopCommand?.((cmd) => {
 // 시작 시 저장된 작업 복원
 (async () => {
   const saved = await window.api.getTasks();
-  const seen = new Set();
+  const seen = new Set(taskList.map(t => t.id)); // 기록을 읽는 사이 확장이 보낸 작업은 이미 목록에 있다
   for (const r of saved) {
     if (seen.has(r.id)) continue; seen.add(r.id);
     taskList.push({ ...r, _seq: -(seq++) }); // 저장 파일은 최신부터라 음수로 내려가야 '최신순'이 맞음 (새 작업은 양수라 항상 위)
   }
+  // 다 받기 전에 앱이 꺼진 작업을 이어서 받는다. 먼저 넣은 것부터(기록은 최신이 위라 거꾸로).
+  const left = taskList.filter(t => seen.has(t.id) && isActive(t) && !t.deletedAt && !queue.includes(t) && t._seq < 0).reverse();
+  for (const t of left) t.status = 'queued';
+  queue.push(...left);
   render();
+  if (left.length) pump();
   if (!newsCheck(taskList.length > 0)) revisitCheck(); // 알림은 한 번에 하나만
 })();
