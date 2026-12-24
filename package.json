@@ -1,6 +1,6 @@
 {
   "name": "downcat",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "받냥이 - 링크를 넣으면 영상·사진을 폴더로 정리해 받는 다운로더 (Windows·맥, 메뉴바/트레이에서 바로)",
   "main": "main.js",
   "scripts": {

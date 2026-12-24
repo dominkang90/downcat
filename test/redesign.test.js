@@ -371,7 +371,7 @@ test('다시 알림·새 버전 소식: 오래 담아 둔 링크는 하루 한 �
   // 소식
   h.elements.get('app-version').textContent = 'v0.8.0';
   assert.equal(h.evaluate('newsCheck(true)'), true);
-  assert.equal(toastOf(h).text, 'v0.8.0로 업데이트됐어요');
+  assert.equal(toastOf(h).text, 'v0.8.0 업데이트를 마쳤어요');
   assert.equal(h.evaluate('newsCheck(true)'), false); // 한 번만
   toastOf(h).btn.onclick();
   assert.equal(h.elements.get('news-list').children.map(s => s.children[0].textContent).join(), 'v0.8.0,v0.7.0');
@@ -414,4 +414,39 @@ test('마우스를 올리면 미리 재생: 받은 영상 파일만 소리 없�
   const pth = th();
   pth.onmouseenter?.(); await settle();
   assert.equal(pth.children.length, 0);
+});
+
+test('점검 0.8.0: 따옴표가 든 호스트는 사이트 아이콘을 만들지 않는다(HTML 깨기·스크립트 실행 방지)', async () => {
+  const h = harness({ getTasks: async () => [] });
+  await settle();
+  for (const url of ["https://x';alert(1);'.com/", 'https://a"b.com/', 'https://x%27y.com/']) {
+    assert.equal(h.evaluate(`siteIcon({ url: ${JSON.stringify(url)} })`), '', url);
+  }
+  assert.match(h.evaluate(`siteIcon({ url: 'https://www.youtube.com/watch?v=1' })`), /src="https:\/\/www\.youtube\.com\/apple-touch-icon\.png"/);
+});
+
+test('점검 0.8.0: 탭을 바꾸면 고른 것이 풀리고, 영구히 지우기는 휴지통에 있는 것만 지운다', async () => {
+  const removed = [];
+  const h = harness({ getTasks: async () => [
+    { id: 'live1', url: 'https://example.com/a', status: 'done', count: 1 },
+    { id: 'run1', url: 'https://example.com/b', status: 'done', count: 1 },
+    { id: 'tr1', url: 'https://example.com/c', status: 'done', count: 1, deletedAt: Date.now() },
+  ], removeTask: async (id) => { removed.push(id); } });
+  await settle();
+  h.evaluate("setTab('all'); setPicking(true); picked.add('live1'); picked.add('run1'); setTab('trash')");
+  assert.equal(h.evaluate('picked.size'), 0);
+  h.evaluate("taskList.find(t => t.id === 'run1').status = 'downloading'; purgeCards(taskList)");
+  assert.deepEqual(removed, ['tr1']); // 살아 있는 기록·받는 중인 작업은 남는다
+  assert.equal(h.evaluate("taskList.map(t => t.id).sort().join()"), 'live1,run1');
+});
+
+test('점검 0.8.0: 받는 중이거나 휴지통에 있는 작업은 다시 대기열에 넣지 않는다', async () => {
+  const h = harness({ getTasks: async () => [
+    { id: 'a', url: 'https://example.com/a', status: 'downloading', count: 0 },
+    { id: 'b', url: 'https://example.com/b', status: 'fail', count: 0, deletedAt: Date.now() },
+  ] });
+  await settle();
+  h.evaluate("startOne(taskList.find(t => t.id === 'a')); startOne(taskList.find(t => t.id === 'b'))");
+  assert.equal(h.evaluate('queue.length'), 0);
+  assert.equal(h.evaluate("taskList.find(t => t.id === 'b').status"), 'fail');
 });
