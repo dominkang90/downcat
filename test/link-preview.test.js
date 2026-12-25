@@ -36,22 +36,23 @@ test('페이지에서 og 제목·그림·영상 파일 주소를 읽고, 상대 
   assert.strictEqual(m.title, '그냥 제목'); assert.strictEqual(m.thumb, null); assert.strictEqual(m.videoUrl, null);
 });
 
+const dns = async () => [{ address: '93.184.216.34' }]; // 시험 중 진짜 DNS를 쓰지 않는다
 test('내부 주소(내 PC·공유기)는 읽으러 가지 않는다', async () => {
   for (const h of ['localhost', '127.0.0.1', '10.0.0.5', '192.168.0.1', '172.20.1.1', '169.254.169.254', '[::1]', 'nas.local']) assert.ok(isPrivateHost(h), h);
   for (const h of ['example.com', '172.32.0.1', '8.8.8.8']) assert.ok(!isPrivateHost(h), h);
   let called = 0;
-  const r = await fetchMeta('http://192.168.0.1/admin', async () => { called++; throw new Error('불리면 안 됨'); });
+  const r = await fetchMeta('http://192.168.0.1/admin', async () => { called++; throw new Error('불리면 안 됨'); }, dns);
   assert.strictEqual(called, 0); assert.deepStrictEqual(r, { title: null, thumb: null, playUrl: null });
 });
 
 test('유튜브는 oEmbed로 제목을, 틱톡 짧은 주소는 영상 번호를 풀어 재생 주소를 만든다', async () => {
   const fake = (body) => async (url) => ({ ok: true, url, text: async () => JSON.stringify(body(url)) });
-  const yt = await fetchMeta('https://youtu.be/jNQXAC9IVRw', fake((u) => { assert.match(u, /youtube\.com\/oembed/); return { title: 'Me at the zoo' }; }));
+  const yt = await fetchMeta('https://youtu.be/jNQXAC9IVRw', fake((u) => { assert.match(u, /youtube\.com\/oembed/); return { title: 'Me at the zoo' }; }), dns);
   assert.deepStrictEqual(yt, { title: 'Me at the zoo', thumb: 'https://i.ytimg.com/vi/jNQXAC9IVRw/hqdefault.jpg', playUrl: null });
-  const tt = await fetchMeta('https://vt.tiktok.com/ZSabc/', fake(() => ({ title: '틱톡', thumbnail_url: 'https://p.tiktokcdn.com/t.jpg', embed_product_id: '7234567890123456789' })));
+  const tt = await fetchMeta('https://vt.tiktok.com/ZSabc/', fake(() => ({ title: '틱톡', thumbnail_url: 'https://p.tiktokcdn.com/t.jpg', embed_product_id: '7234567890123456789' })), dns);
   assert.strictEqual(tt.playUrl, 'https://www.tiktok.com/video/7234567890123456789');
   assert.strictEqual(videoSource(tt.playUrl).kind, 'tiktok');
-  const down = await fetchMeta('https://example.com/', async () => { throw new Error('오프라인'); });
+  const down = await fetchMeta('https://example.com/', async () => { throw new Error('오프라인'); }, dns);
   assert.deepStrictEqual(down, { title: null, thumb: null, playUrl: null }); // 못 읽어도 담기는 된다
 });
 
@@ -69,5 +70,7 @@ test('작은 창은 받기 창의 window.api를 받지 않고, 허용한 플레�
 
 test('다시 받기·담아 둔 링크 받기는 기록을 두 줄로 만들지 않는다', () => {
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-  assert.match(main, /saveJson\(TASKS, store\.cap\(\[record, \.\.\.tasks\.filter\(t => t\.id !== jobId\)\]/);
+  const apply = new Function('store', main.match(/^function applyResult[\s\S]*?^}/m)[0] + ';return applyResult')(require('../task-store'));
+  const out = apply([{ id: 'a', status: 'downloading', note: '메모', deletedAt: 5, extra: { format: '18' } }, { id: 'b', status: 'done' }], { id: 'a', status: 'done' });
+  assert.deepEqual(out, [{ id: 'a', status: 'done', note: '메모', extra: { format: '18' }, deletedAt: 5 }, { id: 'b', status: 'done' }]);
 });

@@ -2,7 +2,7 @@
 // Public Telegram iframe previews only. No login, cookie file or persistent session.
 const fs=require('node:fs');
 const path=require('node:path');
-const crypto=require('node:crypto');
+const {takeTempSession}=require('./temp-session');
 const delay=require('node:timers/promises').setTimeout;
 const telegram=require('./telegram');
 
@@ -54,7 +54,7 @@ function createTelegramHandler({BrowserWindow,session,userAgent}) {
       if(!allowedNavigation(target.embedUrl))throw new Error('공개 Telegram 미리보기 주소가 올바르지 않아요.');
     } catch(err) {return failure(safeMessage(err));}
     const ac=new AbortController();
-    let ses,win,timeout,abortListener,statusCode=0,loadError=null;
+    let ses,temp,win,timeout,abortListener,statusCode=0,loadError=null;
     let timedOut=false,lastReason='',lastExactPost=null,stage='Telegram 페이지 준비 중';
     const forwardAbort=()=>ac.abort(options.signal?.reason);
     const abortPromise=new Promise((_,reject)=>{abortListener=()=>reject(ac.signal.reason || new Error('취소했어요.'));ac.signal.addEventListener('abort',abortListener,{once:true});});
@@ -71,9 +71,7 @@ function createTelegramHandler({BrowserWindow,session,userAgent}) {
       ac.signal.throwIfAborted();
       onEvent({type:'start',tool:'telegram',url:target.url});
       onEvent({type:'log',line:'Telegram 공개 웹 미리보기를 읽고 있어요.',isErr:false});
-      ses=session.fromPartition('downcat-telegram-'+crypto.randomBytes(8).toString('hex'),{cache:false});
-      ses.setPermissionRequestHandler((_wc,_permission,cb)=>cb(false));
-      ses.setPermissionCheckHandler(()=>false);
+      temp=takeTempSession(session,'telegram');ses=temp.ses;
       ac.signal.throwIfAborted();
       stage='Telegram 공개 미리보기 불러오기';
       win=new BrowserWindow({show:false,width:1280,height:900,webPreferences:{session:ses,nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,backgroundThrottling:false}});
@@ -133,7 +131,7 @@ function createTelegramHandler({BrowserWindow,session,userAgent}) {
       options.signal?.removeEventListener('abort',forwardAbort);
       ac.signal.removeEventListener('abort',abortListener);
       closeWindow();
-      if(ses){try{await ses.clearStorageData();}catch{}try{await ses.clearCache();}catch{}}
+      if(temp)await temp.release(!ac.signal.aborted);
     }
   };
 }

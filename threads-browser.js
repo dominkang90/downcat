@@ -3,8 +3,8 @@
 // Threads 페이지에는 Node 권한/앱 preload를 절대 넣지 않는다.
 const fs=require('node:fs');
 const path=require('node:path');
-const crypto=require('node:crypto');
 const threads=require('./threads');
+const {takeTempSession}=require('./temp-session');
 const coreSource=fs.readFileSync(path.join(__dirname,'threads.js'),'utf8');
 const delay=require('node:timers/promises').setTimeout;
 
@@ -35,8 +35,9 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
     onEvent({type:'start',tool:'threads',url:target.url});
     onEvent({type:'log',line:target.kind==='share'?'공유 링크가 가리키는 실제 게시물을 확인하고 있어요.':'Threads 게시물을 브라우저에서 읽고 있어요.',isErr:false});
     const persistent=!!options.useCookie && !options.cookieFile;
-    const ses=session.fromPartition(persistent ? 'persist:downcat' : 'downcat-threads-'+crypto.randomBytes(8).toString('hex'),{cache:false});
-    let win;let timeout;let abortListener;let loginRedirect=false;let statusCode=0;
+    const temp=persistent?null:takeTempSession(session,'threads');
+    const ses=temp?temp.ses:session.fromPartition('persist:downcat',{cache:false});
+    let win;let timeout;let abortListener;let loginRedirect=false;let statusCode=0;let lastPost=null;let loginSeen=0;
     const ac=new AbortController();
     const forwardAbort=()=>ac.abort();
     options.signal?.addEventListener('abort',forwardAbort,{once:true});
@@ -48,7 +49,7 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
       if(options.cookieFile) {
         // 쿠키는 Threads/Instagram 도메인만 이 작업의 임시 세션으로 가져온다.
         const stat=fs.statSync(options.cookieFile);if(stat.size>5000000)throw new Error('쿠키 파일이 너무 커요. 올바른 cookies.txt를 선택해주세요.');
-        for(const c of parseCookieFile(fs.readFileSync(options.cookieFile,'utf8'))) {ac.signal.throwIfAborted();await ses.cookies.set(c);}
+        for(const c of parseCookieFile(fs.readFileSync(options.cookieFile,'utf8'))) {ac.signal.throwIfAborted();await ses.cookies.set(c).catch(()=>{});} // 잘못된 한 줄 때문에 전체를 포기하지 않는다
       }
       ac.signal.throwIfAborted();
       win=new BrowserWindow({show:false,width:1280,height:900,webPreferences:{session:ses,nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,backgroundThrottling:false}});
@@ -67,7 +68,10 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
         if(loginRedirect) return threads.failure('Threads 로그인이 필요해요. 게시물 주소를 입력한 뒤 로그인 버튼으로 로그인하고 창을 닫아주세요.',{needsLogin:true});
         result=await Promise.race([win.webContents.executeJavaScript(script),abortPromise]);
         if(result.post && !result.post.incomplete)break;
-        if(result.loginWall) return threads.failure('Threads 로그인이 필요해요. 게시물 주소를 입력한 뒤 로그인 버튼으로 로그인하고 창을 닫아주세요.',{needsLogin:true});
+        if(result.post && result.post.textKnown)lastPost=result.post;
+        // 데이터가 뜨기 전에 '로그인하면…' 문구가 먼저 보일 수 있다. 세 번 이어질 때만 로그인이 필요하다고 본다
+        loginSeen=result.loginWall?loginSeen+1:0;
+        if(loginSeen>=3) return threads.failure('Threads 로그인이 필요해요. 게시물 주소를 입력한 뒤 로그인 버튼으로 로그인하고 창을 닫아주세요.',{needsLogin:true});
         await delay(750,undefined,{signal:ac.signal});
       }
       clearTimeout(timeout);timeout=null;
@@ -79,8 +83,12 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
       return await threads.downloadPost(post,{...options,fetch:(url,init)=>ses.fetch(url,init)},onEvent);
     } catch(err) {
       if(options.signal?.aborted)return threads.failure('취소했어요.',{canceled:true});
-      if(loginRedirect || statusCode===401 || statusCode===403)return threads.failure('Threads 로그인이 필요하거나 접근이 제한됐어요. 앱에서 로그인 후 다시 시도해주세요.',{needsLogin:true});
+      if(loginRedirect || (loginSeen && !lastPost) || statusCode===401 || statusCode===403)return threads.failure('Threads 로그인이 필요하거나 접근이 제한됐어요. 앱에서 로그인 후 다시 시도해주세요.',{needsLogin:true});
       if(statusCode===429)return threads.failure('Threads 요청이 많아 잠시 제한됐어요. 기다렸다 다시 시도해주세요.',{rateLimited:true});
+      if(ac.signal.aborted && lastPost){ // 사진·영상 주소는 못 읽었어도 확인한 본문은 남긴다(X·텔레그램과 같게)
+        if(win && !win.isDestroyed())win.destroy();
+        return await threads.downloadPost({...lastPost,incomplete:true},{...options,timeoutMs:5000},onEvent);
+      }
       if(ac.signal.aborted)return threads.failure(target.kind==='share'?'공유 링크의 실제 게시물을 확인하지 못했어요. 앱에서 로그인 후 다시 시도하거나 게시물 주소를 직접 넣어주세요.':'게시물 데이터를 읽지 못했어요. 앱에서 Threads 로그인 후 다시 시도해주세요.');
       return threads.failure('Threads 읽기 실패: '+String(err.message || err).replace(/https?:\/\/\S+/g,'[주소]').slice(0,180));
     } finally {
@@ -88,7 +96,7 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
       options.signal?.removeEventListener('abort',forwardAbort);
       if(abortListener)ac.signal.removeEventListener('abort',abortListener);
       if(win && !win.isDestroyed())win.destroy();
-      if(!persistent){await ses.clearStorageData().catch(()=>{});await ses.clearCache().catch(()=>{});}
+      if(temp)await temp.release(!ac.signal.aborted);
     }
   };
 }

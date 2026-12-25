@@ -2,7 +2,7 @@
 // Only Electron's Chromium/session is needed. Remote pages get no Node or preload.
 const fs=require('node:fs');
 const path=require('node:path');
-const crypto=require('node:crypto');
+const {takeTempSession}=require('./temp-session');
 const delay=require('node:timers/promises').setTimeout;
 const x=require('./x');
 
@@ -51,7 +51,7 @@ function createXHandler({BrowserWindow,session,userAgent}) {
     let target;try{target=x.parsePostUrl(value);}catch(err){return failure(safeMessage(err));}
     const persistent=!!options.useCookie && !options.cookieFile;
     const ac=new AbortController();
-    let ses,win,timeout,abortListener,statusCode=0,loadError=null;
+    let ses,temp,win,timeout,abortListener,statusCode=0,loadError=null;
     let stage='X 페이지 준비 중',lastReason='',lastExactPost=null;
     let timedOut=false;
     const forwardAbort=()=>ac.abort(options.signal?.reason);
@@ -75,15 +75,15 @@ function createXHandler({BrowserWindow,session,userAgent}) {
       ac.signal.throwIfAborted();
       onEvent({type:'start',tool:'x',url:target.url});
       onEvent({type:'log',line:'X 게시물을 브라우저에서 읽고 있어요.',isErr:false});
-      ses=session.fromPartition(persistent?'persist:downcat':'downcat-x-'+crypto.randomBytes(8).toString('hex'),{cache:false});
-      if(!persistent){ses.setPermissionRequestHandler((_wc,_permission,cb)=>cb(false));ses.setPermissionCheckHandler(()=>false);}
+      if(persistent)ses=session.fromPartition('persist:downcat',{cache:false});
+      else {temp=takeTempSession(session,'x');ses=temp.ses;}
       if(options.cookieFile){
         stage='쿠키 파일 가져오기';
         const importCookies=(async()=>{
           const stat=await fs.promises.stat(options.cookieFile);ac.signal.throwIfAborted();
           if(stat.size>5000000)throw new Error('쿠키 파일이 너무 커요. 올바른 cookies.txt를 선택해주세요.');
           const text=await fs.promises.readFile(options.cookieFile,'utf8');ac.signal.throwIfAborted();
-          for(const cookie of parseCookieFile(text)){ac.signal.throwIfAborted();await ses.cookies.set(cookie);ac.signal.throwIfAborted();}
+          for(const cookie of parseCookieFile(text)){ac.signal.throwIfAborted();await ses.cookies.set(cookie).catch(()=>{});ac.signal.throwIfAborted();}
         })();
         // Electron cookies.set cannot be canceled. Re-clear after its late completion,
         // so a canceled import cannot repopulate the already-cleaned temporary session.
@@ -149,7 +149,7 @@ function createXHandler({BrowserWindow,session,userAgent}) {
       options.signal?.removeEventListener('abort',forwardAbort);
       ac.signal.removeEventListener('abort',abortListener);
       closeWindow();
-      await cleanupSession();
+      if(temp)await temp.release(!ac.signal.aborted);
     }
   };
 }

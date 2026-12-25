@@ -8,7 +8,12 @@ let btn, panel, head, tabsEl, listEl, activeVideo;
 /* 유틸 */
 function el(tag, style, text) { const e = document.createElement(tag); if (style) Object.assign(e.style, style); if (text != null) e.textContent = text; return e; }
 function fmtSize(n) { if (!n) return ''; const u = ['B', 'KB', 'MB', 'GB']; let i = 0, v = n; while (v >= 1024 && i < 3) { v /= 1024; i++; } return (v < 10 ? v.toFixed(1) : Math.round(v)) + u[i]; }
-function send(url, mode, format) { return chrome.runtime.sendMessage({ type: 'send', url, mode, format }).catch(() => ({ ok: false, error: '확장 오류' })); }
+// 확장이 새것으로 바뀌면 이미 열린 페이지의 버튼은 연결이 끊긴다. 이때 sendMessage는 거절된 약속이 아니라 그 자리에서 예외를 던져서 try로 잡아야 한다.
+async function ask(msg) {
+  try { return await chrome.runtime.sendMessage(msg); }
+  catch { return { ok: false, error: chrome.runtime?.id ? '확장 오류' : '확장이 새로워졌어요 — 페이지를 새로고침해 주세요' }; }
+}
+function send(url, mode, format) { return ask({ type: 'send', url, mode, format }); }
 
 /* ---- 버튼: 화면에서 가장 크게 보이는 영상의 우측 상단에 고정 ---- */
 function ensureButton() {
@@ -24,7 +29,7 @@ function ensureButton() {
 // 받냥이가 꺼져 있으면 누르기 전에 알 수 있게 버튼 글자를 바꾼다. 버튼이 나타날 때와 마우스를 올릴 때만 확인한다.
 let appOff = false;
 async function checkApp() {
-  appOff = (await chrome.runtime.sendMessage({ type: 'appOn' }).catch(() => true)) === false;
+  appOff = (await ask({ type: 'appOn' })) === false;
   btn.textContent = appOff ? '⬇ 받냥이 켜서 받기' : '⬇ 받냥이';
   reposition(); // 글자 길이가 바뀌었으니 자리를 다시 잡는다
 }
@@ -55,8 +60,10 @@ function pickPrimary() {
 }
 
 function reposition() {
-  ensureButton();
+  if (document.hidden) return; // 안 보이는 탭에서는 쉰다
   const v = pickPrimary();
+  if (!v && !btn) return;      // 영상이 없는 페이지에는 버튼을 만들지 않는다
+  ensureButton();
   if (!v) { btn.style.display = 'none'; if (panel) panel.style.display = 'none'; return; }
   activeVideo = v;
   const r = shownRect(v);
@@ -92,14 +99,16 @@ function togglePanel() {
   openPanel();
 }
 
+let probeSeq = 0; // 늦게 온 앞 영상의 화질 목록이 지금 패널을 덮지 않게
 async function openPanel() {
+  const seq = ++probeSeq;
   positionPanel();
   head.textContent = ''; tabsEl.textContent = ''; listEl.textContent = '';
   head.append(el('div', { padding: '6px', color: '#9aa' }, appOff ? '받냥이를 켜는 중…' : '받을 수 있는 화질 불러오는 중…'));
   panel.style.display = 'block';
   const url = location.href;
-  const res = await chrome.runtime.sendMessage({ type: 'probe', url }).catch(() => ({ ok: false, error: '확장 오류' }));
-  if (panel.style.display === 'block') renderPanel(res, url);
+  const res = await ask({ type: 'probe', url });
+  if (seq === probeSeq && panel.style.display === 'block') renderPanel(res, url);
 }
 
 function makeHeader(thumb, title) {
@@ -134,6 +143,11 @@ function renderPanel(res, pageUrl) {
   if (!res || !res.ok) {
     makeHeader((activeVideo && activeVideo.poster) || null, (res && res.error) || '포맷을 못 읽었어요');
     fallbackList(pageUrl);
+    return;
+  }
+  if (res.bestOnly) { // 화질을 고를 수 없는 사이트(X·Threads·텔레그램)
+    makeHeader(activeVideo && activeVideo.poster, res.title);
+    listEl.append(row('가장 좋은 화질로 받기', '게시물 전체', () => send(pageUrl, 'auto')));
     return;
   }
   makeHeader(res.thumbnail || (activeVideo && activeVideo.poster), res.title);
@@ -177,9 +191,8 @@ async function fallbackList(pageUrl) {
   const direct = /^https?:\/\//i.test(s);
   listEl.append(row(direct ? '이 영상 받기' : '이 페이지 영상 받기', direct ? '직접 링크' : 'yt-dlp',
     () => send(direct ? s : pageUrl, direct ? 'file' : 'video')));
-  let streams = [];
-  try { streams = await chrome.runtime.sendMessage({ type: 'getStreams' }); } catch {}
-  for (const st of (streams || [])) {
+  const streams = await ask({ type: 'getStreams' });
+  for (const st of (Array.isArray(streams) ? streams : [])) {
     const isS = /\.(m3u8|mpd|m4s)(\?|$)/i.test(st.url);
     listEl.append(row(isS ? '스트림(HLS)' : '미디어', (st.url.split('/').pop() || '').slice(0, 30), () => send(st.url, isS ? 'video' : 'file')));
   }

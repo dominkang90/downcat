@@ -106,17 +106,17 @@ function harness(overrides = {}) {
   const elements = new Map();
   for (const m of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) elements.set(m[2], new Element(m[1]));
   elements.get('sort').value = 'recent';
-  const published = []; const cb = {}; const calls = [];
+  const published = []; const cb = {}; const calls = []; const timers = [];
   const api = {
     getSettings: async () => ({ parallel: 1 }), setSettings() {}, getCookieFile: async () => '', getTasks: async () => [],
     toolsStatus: async () => [], onToolsChanged() {}, onJobEvent: f => { cb.job = f; }, onClipboardUrl() {}, onBridgeJob() {},
     download: () => new Promise(() => {}), publishState: s => published.push(s), onPopCommand: f => { cb.pop = f; },
-    trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: ids => calls.push(['remove', ...ids]), ...overrides,
+    cancelJob: id => calls.push(['cancel', id]), trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: ids => calls.push(['remove', ...ids]), ...overrides,
   };
-  const context = vm.createContext({ window: { api }, document: { getElementById: id => elements.get(id), createElement: t => new Element(t), addEventListener() {} },
-    URL, console, setTimeout() {}, localStorage: (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)) }; })(), crypto: { randomUUID: () => 'new' }, alert() {}, confirm: () => false });
+  const context = vm.createContext({ window: { api }, document: { getElementById: id => elements.get(id), createElement: t => new Element(t), addEventListener(n, f) { cb['doc:' + n] = f; } },
+    URL, console, setTimeout(f, ms) { timers.push([f, ms]); return timers.length; }, localStorage: (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)) }; })(), crypto: { randomUUID: () => 'new' }, alert() {}, confirm: () => false });
   vm.runInContext(fs.readFileSync(path.join(root, 'renderer.js'), 'utf8'), context);
-  return { elements, published, cb, calls, evaluate: s => vm.runInContext(s, context) };
+  return { elements, published, cb, calls, timers, evaluate: s => vm.runInContext(s, context) };
 }
 const settle = () => new Promise(r => setImmediate(r));
 
@@ -182,11 +182,11 @@ test('썸네일 대체: 그림이 없으면 YouTube는 영상 번호로 만든 �
   assert.match(yt, /<img src="https:\/\/i\.ytimg\.com\/vi\/z\/hqdefault\.jpg"/);
   assert.match(yt, /class="mono"[^>]*>Y</); // 그림 밑에 첫 글자를 깔아 둔다
   assert.match(yt, /<img class="fav badge"[^>]*src="https:\/\/www\.youtube\.com\/apple-touch-icon\.png"/); // 그림이 있으면 사이트 표시는 구석에 작게
-  assert.doesNotMatch(yt, /fav badge[^>]*onload/); // 구석 표시는 첫 글자를 감추지 않는다
+  assert.match(yt, /fav badge[^>]*data-on="badge"/); // 구석 표시는 첫 글자를 감추지 않는다
   const th = h.evaluate("thumbHtml({ url: 'https://www.threads.com/@a/post/1', status: 'fail' })");
   assert.doesNotMatch(th, /<img (?!class="fav")/); // 썸네일 그림은 없고
   assert.match(th, />T<\/span><img class="fav"[^>]*src="https:\/\/www\.threads\.com\/apple-touch-icon\.png"/); // 첫 글자 위에 그 사이트의 아이콘
-  assert.match(th, /favicon\.ico/); // 큰 아이콘이 없으면 favicon.ico
+  assert.match(th, /data-on="icon"/); // 못 불러왔을 때 favicon.ico로 바꾸는 일은 문서의 error 이벤트가 맡는다(CSP가 태그 안 코드를 막는다)
   assert.doesNotMatch(h.evaluate("thumbHtml({ url: 'http://a.com/x' })"), /<img/); // https가 아니면 아이콘도 부르지 않는다
   // 같은 사이트는 늘 같은 색
   assert.equal(h.evaluate("monogram({ url: 'https://m.threads.com/x' })"), h.evaluate("monogram({ url: 'https://www.threads.com/y' })"));
@@ -524,4 +524,89 @@ test('0.8.2: 켜 둔 동안 새 버전이 나오면 알림 띠를 띄운다', as
   push({ latest: 'v9.9.9' });
   assert.match(h.elements.get('updatebanner').textContent, /v9\.9\.9/);
   assert.equal(h.elements.get('updatebanner').hidden, false);
+});
+
+// ── 0.8.2 재점검에서 찾은 것 ──
+const done = (id, more) => ({ id, url: 'https://example.com/' + id, status: 'done', count: 1, ...more });
+test('재점검: 카드에 보이는 제목(파일 이름)으로 찾을 수 있다', async () => {
+  const h = harness({ getTasks: async () => [done('a', { file: 'C:\\d\\고양이 영상.mp4' }), done('b')] });
+  await settle();
+  h.elements.get('filter').value = '고양이'; h.evaluate('render()');
+  assert.deepEqual([...h.elements.get('tasks').children].map(li => li.title), ['https://example.com/a']);
+});
+test('재점검: 여러 개를 붙여넣거나 골라 받아도 기록 쓰기는 한 번이다', async () => {
+  const puts = [];
+  const h = harness({ putTasks: async (l) => { puts.push(l.length); }, getTasks: async () => ['a', 'b', 'c'].map(id => done(id, { status: 'fail' })) });
+  await settle();
+  h.evaluate('startMany(taskList.slice())');
+  h.evaluate("enqueueUrls(['https://e.com/1', 'https://e.com/2', 'https://e.com/3', 'https://e.com/4'], 'auto')");
+  assert.deepEqual(puts, [3, 4]);
+});
+test('재점검: 0.25초 안에 버린 상태도 잠시 뒤 한 번은 팝업에 보낸다', async () => {
+  const h = harness();
+  await settle();
+  h.evaluate("addTasks(['https://e.com/1'], 'auto')");
+  await settle(); await settle();
+  for (const [f, ms] of h.timers.splice(0)) if (ms === 250) f();
+  assert.equal(h.published.at(-1).active[0].status, 'downloading');
+});
+test('재점검: 작은 창에는 누른 영상이 꼭 들어가게 200개를 잘라 보낸다', async () => {
+  const sent = [];
+  const h = harness({ openPip: async (items, i) => { sent.push([items.length, items[i]]); return true; } });
+  await settle();
+  for (const i of [0, 99, 300, 499]) await h.evaluate('openPipAt(Array.from({ length: 500 }, (_, n) => n), ' + i + ')');
+  await h.evaluate('openPipAt([7, 8, 9], 2)');
+  assert.deepEqual(sent, [[200, 0], [200, 99], [200, 300], [200, 499], [3, 9]]);
+});
+test('재점검: 기록을 읽지 못하면 다시 읽고, 끝내 안 되면 알려 준다', async () => {
+  let n = 0;
+  const h = harness({ getTasks: async () => { if (++n < 3) throw new Error('EBUSY'); return [done('a')]; } });
+  for (let i = 0; i < 4; i++) { await settle(); for (const [f, ms] of h.timers.splice(0)) if (ms === 2000) f(); }
+  await settle();
+  assert.equal(h.evaluate('taskList.length'), 1);
+  const bad = harness({ getTasks: async () => { throw new Error('EBUSY'); } });
+  for (let i = 0; i < 6; i++) { await settle(); for (const [f, ms] of bad.timers.splice(0)) if (ms === 2000) f(); }
+  assert.equal(bad.elements.get('toast').hidden, false);
+});
+test('재점검: 로그인 창이 열린 동안 링크 칸에 쓴 글을 덮지 않는다', async () => {
+  const h = harness({ getTasks: async () => [done('a', { status: 'fail', needsLogin: true })] });
+  await settle();
+  let close, asked;
+  h.elements.get('instalogin').onclick = () => { asked = h.elements.get('url').value; return new Promise(r => { close = r; }); };
+  h.elements.get('url').value = 'old';
+  const p = h.evaluate('loginThenRetry(taskList[0])');
+  assert.equal(h.elements.get('url').value, 'old');
+  h.elements.get('url').value = 'https://new.link'; close(null); await p;
+  assert.deepEqual([asked, h.elements.get('url').value], ['https://example.com/a', 'https://new.link']);
+});
+test('재점검: 담자마자 받아도 제목이 붙고, 오래전에 담은 링크는 받은 날로 센다', async () => {
+  let meta, finish;
+  const h = harness({ saveLink: () => new Promise(r => { meta = r; }), download: () => new Promise(r => { finish = r; }) });
+  await settle();
+  h.elements.get('url').value = 'https://e.com/1';
+  h.evaluate("keepLinks(); taskList[0].at = new Date(Date.now() - 20 * 86400000).toISOString(); startOne(taskList[0])");
+  await settle();
+  meta({ title: '읽어 온 제목' }); await settle();
+  assert.equal(h.evaluate('taskList[0].title'), '읽어 온 제목');
+  finish({ ok: true, count: 3, bytes: 1 }); await settle();
+  assert.equal(h.published.at(-1).week, 3);
+});
+test('재점검: 대기 취소도 실제 받기를 멈추라고 알린다(화면을 새로 고친 직후 대비)', async () => {
+  const h = harness();
+  await settle();
+  h.evaluate("addTasks(['https://e.com/1', 'https://e.com/2'], 'auto'); cancelTask(taskList[1])");
+  assert.equal(h.calls.filter(c => c[0] === 'cancel').length, 1);
+});
+test('재점검: 설치하지 못하면 업데이트 띠가 원래 글로 돌아간다', async () => {
+  const h = harness({ appUpdate: async () => ({ latest: 'v0.9.2' }), openAppUpdate: async () => false });
+  await settle();
+  const b = h.elements.get('updatebanner'), idle = b.textContent;
+  assert.match(idle, /새 버전이 나왔어요: v0\.9\.2/);
+  const p = b.onclick(); assert.match(b.textContent, /받는 중/); await p;
+  assert.equal(b.textContent, idle);
+});
+test('재점검: 카드 그림은 끌리지 않는다', async () => {
+  const h = harness(); await settle();
+  const drag = (img) => { let stopped = false; h.cb['doc:dragstart']({ target: { closest: s => s === 'img' && img }, preventDefault() { stopped = true; } }); return stopped; };
+  assert.deepEqual([drag(true), drag(false)], [true, false]);
 });

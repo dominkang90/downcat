@@ -20,7 +20,10 @@ function setup({deno=true,mode='ok',controller=null}={}){
  }};
  const filename=path.resolve(__dirname,'../engine.js'),realRequire=createRequire(filename),mod={exports:{}};
  const wrap=vm.runInThisContext(`(function(require,module,exports,__dirname,__filename){${fs.readFileSync(filename,'utf8')}\n})`,{filename});
- wrap(name=>name==='child_process'?cp:realRequire(name),mod,mod.exports,path.dirname(filename),filename);
+ // 실행을 맡은 proc.js도 같은 가짜 하위 프로세스를 쓰게 한다(안 그러면 진짜 yt-dlp가 인터넷에 나간다)
+ const load=(file,req)=>{const m={exports:{}};vm.runInThisContext(`(function(require,module,exports,__dirname,__filename){${fs.readFileSync(file,'utf8')}\n})`,{filename:file})(req,m,m.exports,path.dirname(file),file);return m.exports;};
+ const proc=load(path.resolve(__dirname,'../proc.js'),name=>name==='child_process'?cp:realRequire(name));
+ wrap(name=>name==='child_process'?cp:name==='./proc'?proc:realRequire(name),mod,mod.exports,path.dirname(filename),filename);
  const engine=mod.exports;engine.setBinDir(bin);return {engine,bin,out,calls};
 }
 const channel='https://www.youtube.com/@kax-ai-kr';
