@@ -3,8 +3,8 @@
 // Threads 페이지에는 Node 권한/앱 preload를 절대 넣지 않는다.
 const fs=require('node:fs');
 const path=require('node:path');
-const crypto=require('node:crypto');
 const threads=require('./threads');
+const {takeTempSession}=require('./temp-session');
 const coreSource=fs.readFileSync(path.join(__dirname,'threads.js'),'utf8');
 const delay=require('node:timers/promises').setTimeout;
 
@@ -35,7 +35,8 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
     onEvent({type:'start',tool:'threads',url:target.url});
     onEvent({type:'log',line:target.kind==='share'?'공유 링크가 가리키는 실제 게시물을 확인하고 있어요.':'Threads 게시물을 브라우저에서 읽고 있어요.',isErr:false});
     const persistent=!!options.useCookie && !options.cookieFile;
-    const ses=session.fromPartition(persistent ? 'persist:downcat' : 'downcat-threads-'+crypto.randomBytes(8).toString('hex'),{cache:false});
+    const temp=persistent?null:takeTempSession(session,'threads');
+    const ses=temp?temp.ses:session.fromPartition('persist:downcat',{cache:false});
     let win;let timeout;let abortListener;let loginRedirect=false;let statusCode=0;let lastPost=null;let loginSeen=0;
     const ac=new AbortController();
     const forwardAbort=()=>ac.abort();
@@ -95,7 +96,7 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
       options.signal?.removeEventListener('abort',forwardAbort);
       if(abortListener)ac.signal.removeEventListener('abort',abortListener);
       if(win && !win.isDestroyed())win.destroy();
-      if(!persistent){await ses.clearStorageData().catch(()=>{});await ses.clearCache().catch(()=>{});}
+      if(temp)await temp.release(!ac.signal.aborted);
     }
   };
 }

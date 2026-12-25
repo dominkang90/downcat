@@ -535,6 +535,12 @@ function classifyFmt(f) {
 
 function probeFormats(url, opts) {
   opts = opts || {};
+  // X·Threads·텔레그램은 앱이 언제나 가장 좋은 화질로 받는다. 골라도 소용없는 화질 목록은 만들지 않는다.
+  const site = { x, threads, telegram }[pickTool(url, 'video')];
+  if (site) {
+    try { site.parsePostUrl(url); return Promise.resolve({ ok: true, bestOnly: true, title: null, thumbnail: null, video: [], audio: [] }); }
+    catch { return Promise.resolve({ ok: false, error: '게시물 하나를 열면 받을 수 있어요' }); }
+  }
   let runtimeArgs;
   try { runtimeArgs = youtubeRuntimeArgs(url); }
   catch (err) { return Promise.resolve({ ok: false, error: String(err.message || err) }); }
