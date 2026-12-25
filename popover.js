@@ -25,12 +25,17 @@ function renderSugg() {
   $('url').placeholder = on ? '' : '링크 붙여넣기';
   if (on) $('sugg-text').textContent = suggestion.replace(/^https?:\/\/(www\.)?/, '');
 }
+// 상태는 0.25초마다 온다. 그때마다 버튼을 새로 만들면 누르는 도중 버튼이 바뀌어 클릭이 사라지므로, 보이는 내용이 달라졌을 때만 다시 그린다.
+const drawn = {};
+function changed(key, value) { const v = JSON.stringify(value); if (drawn[key] === v) return false; drawn[key] = v; return true; }
 function renderIsland() {
   const box = $('island');
   const t = state.active.find(x => x.status === 'downloading') || state.active[0];
-  if (!t) { box.hidden = true; box.innerHTML = ''; return; }
+  if (!t) { box.hidden = true; if (changed('island', null)) box.innerHTML = ''; return; }
   box.hidden = false;
-  box.innerHTML = `<div class="th">${t.thumb ? `<img src="${t.thumb}" alt="">` : ICON.video}</div><div class="tt"><div class="t1"></div><div class="prog"><i class="${t.pct ? '' : 'indet'}" style="width:${t.pct || 0}%"></i></div><div class="t2 num"></div></div><button class="x" title="취소" aria-label="취소">${ICON.x}</button>`;
+  if (changed('island', [t.id, t.thumb])) box.innerHTML = `<div class="th">${t.thumb ? `<img src="${t.thumb}" alt="">` : ICON.video}</div><div class="tt"><div class="t1"></div><div class="prog"><i></i></div><div class="t2 num"></div></div><button class="x" title="취소" aria-label="취소">${ICON.x}</button>`;
+  const bar = box.querySelector('.prog i');
+  bar.className = t.pct ? '' : 'indet'; bar.style.width = (t.pct || 0) + '%';
   text(box.querySelector('.t1'), t.title);
   text(box.querySelector('.t2'), t.text + (state.activeCount > 1 ? ` · 뒤에 ${state.activeCount - 1}개 더` : ''));
   box.querySelector('.x').onclick = () => bridge.popCommand({ type: 'cancel', id: t.id });
@@ -40,6 +45,7 @@ function renderNeeds() {
   link.hidden = !state.needCount;
   link.textContent = showNeeds ? '접기' : `확인 필요 ${state.needCount}`;
   box.hidden = !(showNeeds && state.needs.length);
+  if (!changed('needs', [box.hidden, state.needs])) return;
   box.innerHTML = '';
   if (box.hidden) return;
   for (const t of state.needs) {
@@ -51,6 +57,7 @@ function renderNeeds() {
   }
 }
 function renderGrid() {
+  if (!changed('grid', state.recent)) return;
   const grid = $('grid'); grid.innerHTML = '';
   if (!state.recent.length) {
     grid.appendChild(text(el('div', 'none'), '아직 받은 게 없어요. 링크를 붙여넣거나, 링크를 복사한 뒤 이 창을 열어 보세요.'));

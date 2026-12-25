@@ -3,6 +3,7 @@
 // 받아 둔 파일과 예전 폴더는 건드리지 않는다.
 const fs = require('fs');
 const path = require('path');
+const store = require('./task-store');
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 
 // cur = { settings, tasks, cookiesTxt, keys }. keys = 가져와도 되는 설정 이름(기본값에 있는 것).
@@ -31,9 +32,10 @@ function importOldData(oldDir, cur) {
   let tasks = cur.tasks, taskCount = 0;
   if (Array.isArray(oldTasks)) {
     const have = new Set(tasks.map(t => t.id));
-    const add = oldTasks.filter(t => t && typeof t === 'object' && t.id != null && !have.has(t.id));
+    // 예전 폴더에서 받다 만 작업은 묻지 않고 받기 시작하지 않게 '취소됨'으로 들여온다
+    const add = oldTasks.filter(t => t && typeof t === 'object' && t.id != null && !have.has(t.id)).map(t => store.isActive(t) ? { ...t, status: 'canceled' } : t);
     taskCount = add.length;
-    tasks = [...tasks, ...add].sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))).slice(0, 500);
+    tasks = store.cap([...tasks, ...add].sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')))); // 대기 중인 작업은 개수와 상관없이 남긴다
   }
   return { settings, tasks, cookie, taskCount };
 }

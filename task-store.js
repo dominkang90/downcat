@@ -11,6 +11,11 @@ function cap(tasks) {
   return tasks.filter(t => isActive(t) || ++n <= KEEP);
 }
 
+function safeExtra(x) { // 확장이 준 정보 중 쿠키는 적지 않는다(로그인 정보를 디스크에 남기지 않게)
+  const extra = {};
+  for (const k of ['referer', 'userAgent', 'format']) if (x && typeof x[k] === 'string') extra[k] = x[k];
+  return Object.keys(extra).length ? extra : null;
+}
 // 화면이 보낸 대기열 변화를 기록에 반영한다. 있던 기록은 제자리에서 상태만 바꾸고(라벨·메모·파일 유지), 새 작업은 맨 위에 넣는다.
 function put(tasks, list, now = new Date().toISOString()) {
   const byId = new Map(tasks.map(t => [t.id, t]));
@@ -19,8 +24,10 @@ function put(tasks, list, now = new Date().toISOString()) {
     if (!x || typeof x.id !== 'string' || !/^[\w-]{1,64}$/.test(x.id)) continue;
     if (!['queued', 'canceled', 'fail'].includes(x.status)) continue;
     const cur = byId.get(x.id);
+    const extra = safeExtra(x.extra);
     if (cur) {
       if (cur.deletedAt) continue;
+      if (!cur.extra && extra) cur.extra = extra;
       cur.status = x.status;
       for (const k of ['error', 'summary', 'needsLogin', 'tries']) delete cur[k];
       if (x.status === 'fail' && x.error) cur.error = String(x.error).slice(0, 500);
@@ -28,9 +35,7 @@ function put(tasks, list, now = new Date().toISOString()) {
     }
     if (typeof x.url !== 'string' || !/^https?:\/\//i.test(x.url)) continue;
     const t = { id: x.id, url: x.url, mode: typeof x.mode === 'string' ? x.mode : 'auto', status: x.status, count: 0, bytes: 0, at: now };
-    const extra = {}; // 확장이 준 정보 중 쿠키는 적지 않는다(로그인 정보를 디스크에 남기지 않게)
-    for (const k of ['referer', 'userAgent', 'format']) if (x.extra && typeof x.extra[k] === 'string') extra[k] = x.extra[k];
-    if (Object.keys(extra).length) t.extra = extra;
+    if (extra) t.extra = extra;
     byId.set(t.id, t); fresh.push(t);
   }
   return cap([...fresh.reverse(), ...tasks]); // 나중에 넣은 것이 위로(화면의 최신순과 같게)

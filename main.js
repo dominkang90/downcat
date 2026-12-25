@@ -84,6 +84,7 @@ function loadTasks() {
   return Array.isArray(x) ? x.filter(t => t && typeof t.id === 'string') : [];
 }
 
+const proc = require('./proc');
 const store = require('./task-store'); // 기록 목록 규칙(대기 작업 저장·복구·휴지통)
 
 // 설정 한 덩어리로 관리(기본값 + 저장된 값 병합).
@@ -191,6 +192,7 @@ function createWindow() {
     }
   });
   win.on('closed', () => log('메인 창 닫힘'));
+  win.on('session-end', () => pauseJobs()); // Windows를 끄거나 로그아웃할 때는 before-quit이 오지 않는다
   win.webContents.once('did-finish-load', () => { log('창 열림'); markReady(); });
   win.webContents.on('did-fail-load', (_e, code, desc) => log('화면 불러오기 실패', code, desc));
   win.webContents.on('console-message', (e) => { // 화면 쪽 오류도 기록 (Electron 35+는 이벤트 객체에 담겨 온다)
@@ -235,7 +237,7 @@ app.whenReady().then(() => {
       return true;
     },
     // 확장의 [연결하기]: 받냥이 창을 앞으로 띄우고 [예]를 누를 때만 토큰을 건넨다.
-    onPair: ({ extensionId }) => askPair(extensionId),
+    onPair: ({ extensionId, signal }) => askPair(extensionId, signal),
     // 확장 패널이 요청한 영상 포맷 목록을 yt-dlp로 캐서 돌려준다(확장 쿠키가 있으면 임시로 굽는다).
     onProbe: async (job) => {
       await tools.whenReady(); // 도구 설치 중이면 끝날 때까지 기다린다
@@ -376,7 +378,7 @@ let OFFICIAL_EXT_ID = null;
 try { OFFICIAL_EXT_ID = require('./bridge').extensionIdFromKey(require('./extension/manifest.json').key); } catch {}
 
 // 확장 연결 요청 확인창. 브라우저를 보고 있던 사용자에게 받냥이 창을 앞으로 띄워 묻는다.
-async function askPair(extensionId) {
+async function askPair(extensionId, signal) {
   if (!mainWin || mainWin.isDestroyed()) return false;
   showMain(); mainWin.flashFrame(true);
   const official = extensionId === OFFICIAL_EXT_ID;
@@ -388,17 +390,25 @@ async function askPair(extensionId) {
       ? '받냥이 공식 확장이에요.'
       : '⚠ 받냥이 공식 확장과 ID가 달라요. 방금 직접 [연결하기]를 누른 게 아니라면 [아니요]를 누르세요.')
       + `\n확장 ID: ${extensionId}\n\n[예]를 누르면 이 확장이 받냥이로 다운로드를 보낼 수 있어요.`,
-    buttons: ['예', '아니요'], defaultId: official ? 0 : 1, cancelId: 1, noLink: true,
+    buttons: ['예', '아니요'], defaultId: official ? 0 : 1, cancelId: 1, noLink: true, signal,
   });
+  if (!mainWin || mainWin.isDestroyed()) return false;
   mainWin.flashFrame(false);
   log('확장 연결 요청', { extensionId, official, approved: response === 0 });
   return response === 0;
 }
 // 앱을 닫으면 진행 중이던 다운로드 프로세스도 같이 끝낸다 (윈도우는 자식 프로세스가 저절로 안 죽음).
-// ponytail: yt-dlp가 띄운 ffmpeg 손자 프로세스까지는 못 죽임 — 병합 몇 초짜리라 감수
+// yt-dlp가 띄운 ffmpeg 같은 하위 프로세스까지 트리째 끝낸다(proc.js).
+function pauseJobs() { // 받던 작업은 '대기'로, 방금 취소한 작업은 '취소됨'으로 적는다(취소한 것이 다시 켰을 때 되살아나지 않게)
+  flushResults();
+  const ids = Object.keys(jobs), stopped = ids.filter(id => userCanceled.has(id));
+  if (!ids.length) return;
+  try { saveJson(TASKS, store.put(store.pause(loadTasks(), ids), stopped.map(id => ({ id, status: 'canceled' })))); }
+  catch (e) { log('종료 전 대기 기록 실패', e.message); }
+}
 app.on('before-quit', () => {
-  const ids = Object.keys(jobs).filter(id => !userCanceled.has(id));
-  if (ids.length) try { saveJson(TASKS, store.pause(loadTasks(), ids)); } catch (e) { log('종료 전 대기 기록 실패', e.message); }
+  pauseJobs();
+  proc.killAllSync(); // 기다렸다가 끝낸다. 앱이 먼저 사라지면 gallery-dl이 뒤에 남아 계속 받는다
   for (const id in jobs) jobs[id].abort(); if (bridgeServer) bridgeServer.close(); tools.stop();
 });
 
@@ -468,7 +478,7 @@ function promptUpdate(latest) {
   if (updatePrompted === latest || !mainWin || mainWin.isDestroyed()) return; // 버전마다 한 번만 묻는다. [나중에]를 고르면 알림 띠가 남는다.
   updatePrompted = latest;
   if ((!mainWin.isVisible() || mainWin.isMinimized()) && Notification.isSupported()) { // 창을 닫아 둔 동안에는 창을 띄우지 않고 알림만 보낸다
-    updateNote = new Notification({ title: '받냥이 업데이트', body: `새 버전 ${latest}이 나왔어요. 눌러서 업데이트하세요.` });
+    updateNote = new Notification({ title: '받냥이 업데이트', body: `새 버전이 나왔어요: ${latest}. 눌러서 업데이트하세요.` });
     updateNote.on('click', () => { showMain(); askUpdate(latest); });
     updateNote.show();
     return;
@@ -477,17 +487,18 @@ function promptUpdate(latest) {
 }
 function askUpdate(latest) {
   dialog.showMessageBox(mainWin, {
-    type: 'info', title: '받냥이 업데이트', message: `새 버전 ${latest}이 나왔어요`,
+    type: 'info', title: '받냥이 업데이트', message: `새 버전이 나왔어요: ${latest}`,
     detail: IS_MAC ? '받는 페이지를 열어 드려요. 새 dmg를 받아 응용 프로그램 폴더에 덮어쓰면 끝나요.'
       : '지금 업데이트하면 새 버전을 받아 설치하고 받냥이를 다시 켭니다.\n받는 중이거나 대기 중인 작업은 다시 켜진 뒤 자동으로 다시 시작해요.',
     buttons: [IS_MAC ? '받는 페이지 열기' : '지금 업데이트', '나중에'], defaultId: 0, cancelId: 1,
   }).then((r) => { if (r.response === 0) installUpdate(latest); });
 }
 let updatePrompted = null, updateNote = null, updating = false, progressHooked = false;
+// 설치를 시작했으면 true, 받는 페이지를 대신 열었으면 false(화면의 알림 띠가 '받는 중'에 멈추지 않게)
 async function installUpdate(latest) {
-  if (updating) return;
+  if (updating) return true;
   // 맥은 코드서명 인증서 없이 배포해서(ad-hoc) 자동 설치가 서명 검사에서 막힌다. 바로 받는 페이지를 연다.
-  if (IS_MAC) { shell.openExternal(appUpdate.releaseUrl(latest)); return; }
+  if (IS_MAC) { shell.openExternal(appUpdate.releaseUrl(latest)); return false; }
   updating = true;
   try {
     const { autoUpdater } = require('electron-updater'); // 설치판에서만 동작한다(소스 실행이면 null을 돌려준다)
@@ -500,14 +511,16 @@ async function installUpdate(latest) {
     await autoUpdater.downloadUpdate(); // 받은 파일은 latest.yml의 sha512와 맞는지 확인된다
     quitting = true; // 창 닫기(숨기기)가 설치를 막지 않게
     autoUpdater.quitAndInstall(true, true); // 조용히 설치하고 다시 켠다
+    return true;
   } catch (e) {
     updating = false; quitting = false; // 앱이 계속 켜져 있으니 받기 결과도 평소처럼 기록한다
     if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(-1);
     log('한 번에 업데이트 실패 - 받는 페이지를 연다', String((e && e.message) || e));
     shell.openExternal(appUpdate.releaseUrl(latest));
+    return false;
   }
 }
-ipcMain.handle('open-app-update', () => { const latest = newerVersion(); if (latest) installUpdate(latest); });
+ipcMain.handle('open-app-update', () => { const latest = newerVersion(); return latest ? installUpdate(latest) : false; });
 
 // 예전 받냥이 폴더(ZIP·소스 실행판)에서 설정·기록·로그인 쿠키 가져오기
 ipcMain.handle('import-old-data', async (e) => {
@@ -535,11 +548,13 @@ ipcMain.handle('cancel-job', (e, jobId) => {
 const TRASH_MS = 30 * 86400000;
 let recovered = false; // 받다가 꺼진 작업을 대기로 돌리는 일은 켤 때 한 번만(화면 새로 고침은 꺼진 게 아니다)
 ipcMain.handle('get-tasks', () => {
+  flushResults();
   const tasks = loadTasks();
   const kept = tasks.filter(t => !(t && t.deletedAt && Date.now() - t.deletedAt > TRASH_MS));
   const changed = !recovered && store.recover(kept).changed;
   recovered = true;
-  if (changed || kept.length !== tasks.length) saveJson(TASKS, kept);
+  // 못 적어도 읽은 기록은 화면에 보여 준다(여기서 실패하면 목록이 통째로 비어 보였다)
+  if (changed || kept.length !== tasks.length) try { saveJson(TASKS, kept); } catch (e) { log('복구한 기록 저장 실패', e.message); }
   return kept;
 });
 
@@ -555,7 +570,7 @@ ipcMain.handle('trash-task', (e, ids, on) => {
 });
 
 // 작업 기록 삭제 (카드의 🗑 버튼)
-ipcMain.handle('remove-task', (e, ids) => { saveJson(TASKS, store.remove(loadTasks(), ids)); });
+ipcMain.handle('remove-task', (e, ids) => { for (const id of [].concat(ids)) unsaved.delete(id); saveJson(TASKS, store.remove(loadTasks(), ids)); });
 
 // 작업에 색 라벨 저장
 ipcMain.handle('set-task-label', (e, id, label) => {
@@ -720,7 +735,7 @@ function walk(dir, out, budget) {
   for (const ent of entries) {
     if (--budget.n < 0) return;
     const full = path.join(dir, ent.name);
-    if (ent.isDirectory()) walk(full, out, budget);
+    if (ent.isDirectory()) { if (ent.name !== '.downcat-part') walk(full, out, budget); } // 받는 중인 임시 폴더는 모음에 안 보인다
     else if (IMG_EXT.test(ent.name) || VID_EXT.test(ent.name) || postText.POST_TEXT_RE.test(ent.name)) {
       let mtime = 0; try { mtime = fs.statSync(full).birthtimeMs; } catch {} // 로컬 생성시각(최신 다운로드순)
       out.push({ path: full, name: ent.name, isVideo: VID_EXT.test(ent.name), isText:postText.POST_TEXT_RE.test(ent.name), mtime });
@@ -814,11 +829,32 @@ ipcMain.handle('pick-cookie-file', async (e) => {
 ipcMain.handle('expand-listing', (e, url) => engine.expandListing(url));
 
 // 다운로드: 진행 상황은 'job-event' 채널로, 최종 결과만 반환. jobId로 취소 가능.
+// 받은 결과를 기록에 적는다. 백신·동기화 프로그램이 기록 파일을 오래 잡고 있으면 기억해 뒀다가 다시 적는다.
+// 못 적은 채 끝나면 디스크에는 '받는 중'이 남아 다시 켰을 때 다 받은 것을 또 받는다.
+const unsaved = new Map(); // 작업 id -> 아직 못 적은 결과
+function applyResult(tasks, record) {
+  const prev = tasks.find(t => t.id === record.id);
+  // 화면과 같게: 새 정보가 없으면 예전 값을 둔다(다시 받기가 실패해도 썸네일·[폴더 열기]가 사라지지 않게)
+  if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note', 'thumb', 'file', 'documentFile', 'extra', 'deletedAt']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
+  return store.cap([record, ...tasks.filter(t => t.id !== record.id)]); // 다시 받기가 기록을 두 줄로 만들지 않게
+}
+let flushTimer = null;
+function flushResults() {
+  if (!unsaved.size) return;
+  try {
+    let tasks = loadTasks();
+    for (const r of unsaved.values()) tasks = applyResult(tasks, r);
+    saveJson(TASKS, tasks); unsaved.clear();
+  } catch (err) {
+    log('기록 저장 실패(잠시 뒤 다시 적는다)', err.message);
+    if (!flushTimer) flushTimer = setTimeout(() => { flushTimer = null; flushResults(); }, 3000);
+  }
+}
 ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, extra }) => {
   const send = (ev) => { if (!e.sender.isDestroyed()) e.sender.send('job-event', { jobId, ...ev }); }; // 종료 중 창 사라짐 방어
   if (jobs[jobId]) { jobs[jobId].abort(); await jobEnds[jobId]; } // 화면을 새로 고쳐 같은 작업이 다시 왔다: 두 번 받지 않게 앞의 것을 멈춘다
   const ac = new AbortController();
-  jobs[jobId] = ac;
+  jobs[jobId] = ac; unsaved.delete(jobId);
   let ended; jobEnds[jobId] = new Promise(r => { ended = r; });
   try { saveJson(TASKS, store.markDownloading(loadTasks(), { id: jobId, url, mode, extra })); }
   catch (err) { log('받는 중 기록 실패(받기는 계속)', err.message); }
@@ -833,11 +869,17 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
     ]);
   }
   // 확장이 보낸 브라우저 쿠키가 있으면 이 작업만 쓸 임시 cookies.txt로 굽는다. 민감하므로 끝나면 지운다.
+  // 앱 로그인 쿠키도 복사본을 넘긴다. yt-dlp·gallery-dl은 끝날 때 쿠키 파일을 다시 써서, 한 사이트가 로그인을 끊으면 원본에서도 지워졌다.
   let jobCookieFile = null;
   if (extra && Array.isArray(extra.cookies) && extra.cookies.length) {
     try {
       jobCookieFile = path.join(app.getPath('temp'), `downcat-ck-${require('crypto').randomUUID()}.txt`); // 화면이 준 jobId를 파일 이름에 쓰지 않는다(경로 조작 방지)
       fs.writeFileSync(jobCookieFile, ['# Netscape HTTP Cookie File', ...extra.cookies.map(netscapeLine)].join('\n') + '\n');
+    } catch { jobCookieFile = null; }
+  } else if (useCookie && settings.cookieFile) {
+    try {
+      jobCookieFile = path.join(app.getPath('temp'), `downcat-ck-${require('crypto').randomUUID()}.txt`);
+      fs.copyFileSync(settings.cookieFile, jobCookieFile);
     } catch { jobCookieFile = null; }
   }
   let result;
@@ -867,13 +909,7 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
     count: result.count, bytes: result.bytes, thumb: result.thumb, file: result.file,
     documentFile: result.documentFile, textCount: result.textCount, mediaCount: result.mediaCount,
     error: result.error, needsLogin: !!result.needsLogin, summary: result.summary, reportFile: result.reportFile, at: new Date().toISOString() };
-  try {
-    const tasks = loadTasks();
-    const prev = tasks.find(t => t.id === jobId);
-    // 화면과 같게: 새 정보가 없으면 예전 값을 둔다(다시 받기가 실패해도 썸네일·[폴더 열기]가 사라지지 않게)
-    if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note', 'thumb', 'file', 'documentFile']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
-    saveJson(TASKS, store.cap([record, ...tasks.filter(t => t.id !== jobId)])); // 다시 받기가 기록을 두 줄로 만들지 않게
-  } catch (err) { log('기록 저장 실패(받은 결과는 그대로 알림)', err.message); } // 다 받은 작업이 '실패' 카드가 되지 않게
+  unsaved.set(jobId, record); flushResults(); // 못 적어도 받은 결과는 그대로 알린다(다 받은 작업이 '실패' 카드가 되지 않게)
   ended();
 
   if (settings.notify && status !== 'canceled' && Notification.isSupported()) {

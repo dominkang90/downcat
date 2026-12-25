@@ -42,7 +42,7 @@ function createProfileCollector({BrowserWindow,session,userAgent,parseCookieFile
         const parse=parseCookieFile || require('./threads-browser').parseCookieFile;
         const cookies=parse(fs.readFileSync(options.cookieFile,'utf8'));
         check();
-        for(const cookie of cookies){check();if(safeCookie(cookie))await guarded(()=>Promise.resolve(ses.cookies.set(cookie)).finally(async()=>{if(ac.signal.aborted || disposed){try{await ses.clearStorageData();}catch{}}}));check();}
+        for(const cookie of cookies){check();if(safeCookie(cookie))await guarded(()=>Promise.resolve(ses.cookies.set(cookie)).catch(()=>{}).finally(async()=>{if(ac.signal.aborted || disposed){try{await ses.clearStorageData();}catch{}}}));check();}
       }
       check();
       win=new BrowserWindow({show:false,width:1280,height:900,webPreferences:{session:ses,nodeIntegration:false,contextIsolation:true,sandbox:true,webSecurity:true,backgroundThrottling:false}});
