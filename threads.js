@@ -158,13 +158,13 @@ async function downloadPost(post, options={}, onEvent=()=>{}) {
       if(!written || (total && written!==total && !response.headers.get('content-encoding'))) throw new Error('다운로드가 중간에 끊겼어요. 다시 시도해주세요.');
       signal.throwIfAborted();
       // 같은 게시물을 동시에 받아도 파일을 덮어쓰지 않는다. 다 받은 파일만 최종 이름으로 만든다.
-      let savedPath=finalPath;
-      try {await fsp.link(currentTemp,savedPath);} catch(err) {
+      let savedPath=finalPath; const {linkOrCopy}=require('./post-text');
+      try {await linkOrCopy(currentTemp,savedPath);} catch(err) {
         if(err.code!=='EEXIST') throw err;
         const existing=await fsp.lstat(savedPath);
         const hashFile=async file=>{const h=crypto.createHash('sha256');for await(const chunk of fs.createReadStream(file)){signal.throwIfAborted();h.update(chunk);}return h.digest('hex');};
         const identical=existing.isFile() && existing.size===written && await hashFile(savedPath)===await hashFile(currentTemp);
-        if(!identical) {savedPath=path.join(dir,safePart(post.code)+'_'+String(item.index || i+1).padStart(2,'0')+'_'+crypto.randomBytes(4).toString('hex')+'.'+ext);await fsp.link(currentTemp,savedPath);}
+        if(!identical) {savedPath=path.join(dir,safePart(post.code)+'_'+String(item.index || i+1).padStart(2,'0')+'_'+crypto.randomBytes(4).toString('hex')+'.'+ext);await linkOrCopy(currentTemp,savedPath);}
       }
       await fsp.unlink(currentTemp);currentTemp=null;
       files.push(savedPath);bytes+=written;mediaCount++;if(!thumb && item.kind==='image')thumb=savedPath;

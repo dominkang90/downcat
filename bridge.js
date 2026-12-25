@@ -17,8 +17,11 @@ function parseAddBody(raw) {
   if (typeof data.referer === 'string' && /^https?:\/\//i.test(data.referer)) job.referer = data.referer;
   // User-Agent는 짧은 문자열만(확장이 navigator.userAgent를 그대로 넘김)
   if (typeof data.userAgent === 'string' && data.userAgent.length <= 512) job.userAgent = data.userAgent;
-  // yt-dlp 포맷 지정(확장에서 고른 화질). 짧고 안전한 문자만 허용.
-  if (typeof data.format === 'string' && data.format.length <= 100 && /^[\w+\-./:]+$/.test(data.format)) job.format = data.format;
+  // yt-dlp 포맷 지정(확장에서 고른 화질). 짧고 안전한 문자만 허용. 안 맞으면 다른 화질을 말없이 받지 않고 알린다.
+  if (data.format != null && data.format !== '') {
+    if (typeof data.format !== 'string' || data.format.length > 200 || !/^[\w+\-./:=]+$/.test(data.format)) return { error: '이 화질은 고를 수 없어요 — 다른 화질을 골라 주세요' };
+    job.format = data.format;
+  }
   // 브라우저 쿠키(확장이 chrome.cookies.getAll로 모은 것) → 안전한 것만 골라 담는다
   const cookies = sanitizeCookies(data.cookies);
   if (cookies) job.cookies = cookies;
@@ -75,7 +78,7 @@ const MAX_BODY = 64 * 1024; // 본문 상한 64KB
 
 // 확장이 던진 요청을 받는 서버를 만든다. onJob(job)이 창에 전달 성공하면 true.
 // onProbe(job) -> Promise<formats>: 영상 포맷 목록을 캐서 돌려준다(선택).
-// onPair({extensionId, origin}) -> Promise<boolean>: [연결하기] 요청을 사용자에게 묻는다(예=true).
+// onPair({extensionId, origin, signal}) -> Promise<boolean>: [연결하기] 요청을 사용자에게 묻는다(예=true).
 // port/host는 테스트용(기본 127.0.0.1:47653). port 0이면 빈 포트를 자동으로 고른다.
 function createBridgeServer({ token, onJob, onProbe, onPair, extVersion, port = PORT, host = HOST }) {
   // 토큰은 함수로도 받는다: 예전 데이터 가져오기로 토큰이 바뀌면 켜진 창구도 새 토큰을 쓰게
@@ -112,9 +115,12 @@ function createBridgeServer({ token, onJob, onProbe, onPair, extVersion, port = 
       if (Date.now() < pairCooldownUntil) { send(429, { ok: false, error: '조금 뒤에 다시 시도해 주세요' }); return; }
       req.resume(); // 본문은 안 쓴다
       pairPending = true;
+      const gone = new AbortController(); // 확장이 기다리다 포기하면 확인창도 닫는다
+      res.on('close', () => { if (!res.writableEnded) gone.abort(); });
       Promise.resolve()
-        .then(() => onPair({ extensionId, origin }))
+        .then(() => onPair({ extensionId, origin, signal: gone.signal }))
         .then((approved) => {
+          if (gone.signal.aborted) return;
           if (approved) send(200, { ok: true, token: curToken() });
           else { pairCooldownUntil = Date.now() + 10000; send(403, { ok: false, error: '받냥이에서 [아니요]를 눌렀어요' }); }
         })
@@ -129,11 +135,15 @@ function createBridgeServer({ token, onJob, onProbe, onPair, extVersion, port = 
       const chunks = []; let size = 0; let tooBig = false;
       req.on('data', (c) => {
         size += c.length;                                  // c는 Buffer → 바이트 길이(문자 수 아님)
-        if (size > MAX_BODY) { tooBig = true; req.destroy(); return; }
+        if (size > MAX_BODY) { // 답 없이 끊으면 확장은 앱이 꺼진 줄 안다. 버리면서 끝까지 듣고 413으로 답한다(지나치게 크면 끊는다)
+          tooBig = true; chunks.length = 0;
+          if (size > MAX_BODY * 64) req.destroy();
+          return;
+        }
         chunks.push(c);
       });
       req.on('end', () => {
-        if (tooBig) return;
+        if (tooBig) { send(413, { ok: false, error: '요청이 너무 커요' }); return; }
         const body = Buffer.concat(chunks).toString('utf8'); // 끝에서 한 번만 디코드(멀티바이트 안전)
         const parsed = parseAddBody(body);
         if (parsed.error) { send(400, { ok: false, error: parsed.error }); return; }

@@ -69,5 +69,7 @@ test('작은 창은 받기 창의 window.api를 받지 않고, 허용한 플레�
 
 test('다시 받기·담아 둔 링크 받기는 기록을 두 줄로 만들지 않는다', () => {
   const main = fs.readFileSync(path.join(root, 'main.js'), 'utf8');
-  assert.match(main, /saveJson\(TASKS, store\.cap\(\[record, \.\.\.tasks\.filter\(t => t\.id !== jobId\)\]/);
+  const apply = new Function('store', main.match(/^function applyResult[\s\S]*?^}/m)[0] + ';return applyResult')(require('../task-store'));
+  const out = apply([{ id: 'a', status: 'downloading', note: '메모', deletedAt: 5, extra: { format: '18' } }, { id: 'b', status: 'done' }], { id: 'a', status: 'done' });
+  assert.deepEqual(out, [{ id: 'a', status: 'done', note: '메모', extra: { format: '18' }, deletedAt: 5 }, { id: 'b', status: 'done' }]);
 });
