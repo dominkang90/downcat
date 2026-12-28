@@ -54,6 +54,8 @@ function createProfileCollector({BrowserWindow,session,userAgent,parseCookieFile
       wc.on('did-navigate',(_event,_url,code)=>{status=Number(code)||0;if([401,403,429].includes(status))ac.abort({kind:'http-status'});});
       debuggerClient=wc.debugger;
       if(debuggerClient && typeof debuggerClient.attach==='function'){
+        await guarded(()=>win.loadURL('about:blank')); // 빈 창에는 아직 붙을 페이지가 없어 Network.enable이 끝나지 않는다
+        status=0;
         try{
           debuggerClient.attach('1.3');debuggerAttached=true;
           debuggerListener=(_event,method,params={})=>{

@@ -26,11 +26,11 @@ function setup(extra={}){
       if(extra.debugger){
         const dbg=wc.debugger=new EventEmitter();
         dbg.attach=()=>{if(extra.attachFails)throw new Error('unsupported');counts.attached++;};dbg.detach=()=>{counts.detached++;};
-        dbg.sendCommand=async(method,args)=>{counts.commands.push(method);if(method==='Network.enable'){if(extra.enableFails)throw new Error('unsupported');return {};}
+        dbg.sendCommand=async(method,args)=>{counts.commands.push(method);if(method==='Network.enable'){if(extra.enableFails)throw new Error('unsupported');if(extra.enableNeedsPage && !counts.loaded)return new Promise(()=>{});return {};}
           return extra.body?extra.body(args.requestId):{body:JSON.stringify(connection(false)),base64Encoded:false};};
       }
     }
-    async loadURL(u){counts.loaded=u;wc.emit('did-navigate',{},u,extra.status || 200);if(extra.load)return extra.load(wc);}
+    async loadURL(u){counts.loaded=u;if(u==='about:blank')return;wc.emit('did-navigate',{},u,extra.status || 200);if(extra.load)return extra.load(wc);}
     isDestroyed(){return this.dead;}
     destroy(){this.dead=true;counts.closed++;}
   }
@@ -113,3 +113,4 @@ test('base64 network JSON is read without private API requests',async()=>{
   const r=await s.run(target,opts);assert.equal(r.stopReason,'end');assert.ok(r.urls.some(x=>x.endsWith('/Net')));assert.ok(s.counts.commands.every(x=>['Network.enable','Network.getResponseBody'].includes(x)));
 });
 test('progress callback errors do not corrupt collection or cleanup',async()=>{const s=setup();const r=await s.run(target,{...opts,threadsProfileLimit:1},()=>{throw new Error('UI gone');});assert.equal(r.stopReason,'limit');assert.equal(s.counts.closed,1);});
+test('실제 Electron처럼 빈 창에서 Network.enable이 끝나지 않아도 프로필을 연다',async()=>{const s=setup({debugger:true,enableNeedsPage:true,states:[{urls:[url(1)]}]});const r=await s.run(target,{...opts,threadsProfileLimit:1});assert.equal(r.stopReason,'limit');assert.deepEqual(r.urls,[url(1)]);assert.equal(s.counts.loaded,target.url);});

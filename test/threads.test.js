@@ -86,3 +86,11 @@ test('시간 제한은 전체가 아니라 무응답 기준: 느려도 오는 �
   const stuck=await core().downloadPost({code:'Idle2',author:'tester',media:[{kind:'image',url:cdn+'a.png'}]},{outDir:base,timeoutMs:40,fetch:slow(300)});
   assert.equal(stuck.ok,false);assert.match(stuck.error,/시간이 초과/);
 });
+test('인스타그램 릴스를 붙인 글은 붙은 영상을 받고, 자기 미디어가 있으면 그것만 받는다',()=>{
+  const {extractPost}=require('../threads');const u=n=>'https://scontent.cdninstagram.com/'+n;
+  const inline={code:'Reel1',media_type:2,video_versions:[{url:u('reel.mp4'),width:720,height:1280}],image_versions2:{candidates:[{url:u('t.jpg'),width:720,height:1280}]}};
+  const base={code:'Post1',caption:{text:'글'},user:{username:'tester'},media_type:19,image_versions2:{candidates:[]},text_post_app_info:{linked_inline_media:inline}};
+  const p=extractPost([base],'Post1');assert.deepEqual(p.media.map(m=>[m.kind,m.url]),[['video',u('reel.mp4')]]);assert.equal(p.author,'tester');assert.equal(p.text,'글');assert.equal(p.incomplete,false);
+  const own=extractPost([{...base,media_type:1,image_versions2:{candidates:[{url:u('own.jpg'),width:9,height:9}]}}],'Post1');assert.deepEqual(own.media.map(m=>m.url),[u('own.jpg')]);
+  const broken=extractPost([{...base,text_post_app_info:{linked_inline_media:{...inline,video_versions:null}}}],'Post1');assert.equal(broken.media.length,0);assert.equal(broken.incomplete,false);
+});
