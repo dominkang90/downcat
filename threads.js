@@ -34,9 +34,14 @@ function bestCandidate(items) {
   return (items || []).filter(x => x && isMediaUrl(x.url)).map((x, i) => ({x,i}))
     .sort((a,b) => ((b.x.width || 0) * (b.x.height || 0) - (a.x.width || 0) * (a.x.height || 0)) || a.i-b.i)[0]?.x || null;
 }
+const mediaItems = post => Array.isArray(post.carousel_media) && post.carousel_media.length ? post.carousel_media : [post];
+const hasMedia = item => !!(item && (bestCandidate(item.video_versions) || (item.media_type !== 2 && bestCandidate(item.image_versions2?.candidates))));
 function normalizePost(post) {
   const media = [];
-  const items = Array.isArray(post.carousel_media) && post.carousel_media.length ? post.carousel_media : [post];
+  let items = mediaItems(post);
+  // 인스타그램 릴스·사진을 붙인 글은 자기 미디어가 비어 있고 화면에 보이는 영상은 여기에 있다
+  const inline = post.text_post_app_info?.linked_inline_media;
+  if (inline && !items.some(hasMedia) && mediaItems(inline).every(hasMedia)) items = mediaItems(inline);
   for (let i=0; i<items.length; i++) {
     const item = items[i];
     const video = bestCandidate(item.video_versions);

@@ -155,7 +155,8 @@ app.on('before-quit', () => { quitting = true; });
 // preload의 window.api(설정 바꾸기·다운로드)를 그대로 쓰게 되던 문제. 로그인·숨은 창은 원격 주소라 해당 없다.
 app.on('web-contents-created', (_e, wc) => {
   wc.on('will-navigate', (ev, url) => {
-    if (wc.getURL().startsWith('file:') && !url.startsWith('file:')) ev.preventDefault();
+    // 받은 .html을 창에 끌어다 놓는 경우도 막는다. 지금 화면을 새로 고치는 것만 된다.
+    if (wc.getURL().startsWith('file:') && url !== wc.getURL()) ev.preventDefault();
   });
   wc.setWindowOpenHandler(() => (wc.getURL().startsWith('file:') ? { action: 'deny' } : { action: 'allow' }));
 });
@@ -448,7 +449,7 @@ ipcMain.handle('open-folder', () => shell.openPath(settings.outDir));
 // 설정 읽기/쓰기 (설정 창에서 사용)
 ipcMain.handle('get-settings', () => settings);
 ipcMain.handle('set-settings', (e, patch) => {
-  Object.assign(settings, patch);
+  Object.assign(settings, require('./settings-guard').safePatch(patch, COOKIES_TXT));
   saveCfg();
   if (mainWin && !mainWin.isDestroyed()) mainWin.setAlwaysOnTop(!!settings.alwaysOnTop);
   return settings;
@@ -504,7 +505,8 @@ async function installUpdate(latest) {
     const { autoUpdater } = require('electron-updater'); // 설치판에서만 동작한다(소스 실행이면 null을 돌려준다)
     autoUpdater.autoDownload = false;
     autoUpdater.logger = { info: (m) => log('업데이트', m), warn: (m) => log('업데이트', m), error: (m) => log('업데이트 오류', m), debug() {} };
-    if (process.env.DOWNCAT_UPDATE_FEED) autoUpdater.setFeedURL({ provider: 'generic', url: process.env.DOWNCAT_UPDATE_FEED }); // 배포 전 시험용
+    // 배포 전 시험용. 이 컴퓨터의 시험 서버만 받아들여, 환경변수로 남의 서버에서 업데이트를 받게 하지 못한다.
+    if (/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(process.env.DOWNCAT_UPDATE_FEED || '')) autoUpdater.setFeedURL({ provider: 'generic', url: process.env.DOWNCAT_UPDATE_FEED });
     const found = await autoUpdater.checkForUpdates();
     if (!found || !appUpdate.isNewer(found.updateInfo.version, app.getVersion())) throw new Error('업데이트 파일을 찾지 못했어요');
     if (!progressHooked) progressHooked = true, autoUpdater.on('download-progress', (p) => { if (mainWin && !mainWin.isDestroyed()) mainWin.setProgressBar(p.percent / 100); });

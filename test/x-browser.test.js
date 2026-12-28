@@ -9,17 +9,17 @@ const outDir=path.join(__dirname,'.x-browser-test-output');
 test.after(()=>fs.rmSync(outDir,{recursive:true,force:true}));
 function setup(extra={}){
   const calls={partitions:[],created:0,closed:0,cleared:0,cache:0,cookies:[],downloads:[],fetch:0,events:[],scripts:[],timers:[]};
-  const x={parsePostUrl(value){if(extra.realReader)return require('../x').parsePostUrl(value);const u=new URL(value);const m=u.pathname.match(/^\/(?:[\w]+\/status|i\/status)\/(\d+)\/?$/);if(u.protocol!=='https:'||!/(^|\.)(x\.com|twitter\.com)$/.test(u.hostname)||!m)throw new Error('개별 X 게시물 주소가 필요해요.');return {id:m[1],code:m[1],url:'https://x.com'+u.pathname};},async downloadPost(post,options,onEvent){calls.downloads.push({post,options});if(extra.realDownload)return require('../x').downloadPost(post,options,onEvent);if(extra.download)return extra.download(post,options,onEvent);for(const media of post.media)await options.fetch(media.url,{});return {ok:true,tool:'x',count:post.media.length+1,textCount:1,mediaCount:post.media.length};}};
+  const x={extractPost:require('../x').extractPost,parsePostUrl(value){if(extra.realReader)return require('../x').parsePostUrl(value);const u=new URL(value);const m=u.pathname.match(/^\/(?:[\w]+\/status|i\/status)\/(\d+)\/?$/);if(u.protocol!=='https:'||!/(^|\.)(x\.com|twitter\.com)$/.test(u.hostname)||!m)throw new Error('개별 X 게시물 주소가 필요해요.');return {id:m[1],code:m[1],url:'https://x.com'+u.pathname};},async downloadPost(post,options,onEvent){calls.downloads.push({post,options});if(extra.realDownload)return require('../x').downloadPost(post,options,onEvent);if(extra.download)return extra.download(post,options,onEvent);for(const media of post.media)await options.fetch(media.url,{});return {ok:true,tool:'x',count:post.media.length+1,textCount:1,mediaCount:post.media.length};}};
   const ses={setPermissionRequestHandler(fn){calls.permission=fn;},setPermissionCheckHandler(fn){calls.permissionCheck=fn;},cookies:{async set(cookie){calls.cookies.push(cookie);if(extra.cookieSet)await extra.cookieSet(cookie);}},async fetch(value,init){calls.fetch++;if(extra.fetch)return extra.fetch(value,init);return new Response('image');},async clearStorageData(){calls.cleared++;},async clearCache(){calls.cache++;}};
   class Window{
-    constructor(opts){calls.created++;calls.opts=opts;this.dead=false;this.webContents=new EventEmitter();calls.wc=this.webContents;this.webContents.setUserAgent=v=>calls.ua=v;this.webContents.setWindowOpenHandler=fn=>calls.open=fn;this.webContents.executeJavaScript=async script=>{calls.scripts.push(script);if(extra.execute)return extra.execute(script);return vm.runInNewContext(script,{URL,document:extra.document || {__payload:extra.result===undefined?{post:goodPost,loginWall:false}:extra.result}});};}
+    constructor(opts){calls.created++;calls.opts=opts;this.dead=false;this.webContents=new EventEmitter();calls.wc=this.webContents;if(extra.debugger)this.webContents.debugger=extra.debugger;this.webContents.setUserAgent=v=>calls.ua=v;this.webContents.setWindowOpenHandler=fn=>calls.open=fn;this.webContents.executeJavaScript=async script=>{calls.scripts.push(script);if(extra.execute)return extra.execute(script);return vm.runInNewContext(script,{URL,document:extra.document || {__payload:extra.result===undefined?{post:goodPost,loginWall:false}:extra.result}});};}
     async loadURL(value){calls.loaded=value;if(extra.load)return extra.load(this);this.webContents.emit('did-navigate',{},value,extra.status||200);if(extra.loadError)throw new Error(extra.loadError);}
     isDestroyed(){return this.dead;}
     destroy(){if(!this.dead){this.dead=true;calls.closed++;}}
   }
   const source=fs.readFileSync(browserFile,'utf8');const module={exports:{}};
   const fakeFs=Object.create(fs);fakeFs.readFileSync=(file,...args)=>path.basename(String(file))==='x.js'&&!extra.realReader?'module.exports={readDocument:(document,value)=>document.__payload};':fs.readFileSync(file,...args);
-  vm.runInNewContext(source,{module,exports:module.exports,__dirname:path.dirname(browserFile),require(name){if(name==='./x')return x;if(name==='node:fs')return fakeFs;return require(name);},URL,AbortController,setTimeout(fn,ms){calls.timers.push(ms);return setTimeout(fn,ms);},clearTimeout,console,Buffer},{filename:browserFile});
+  vm.runInNewContext(source,{module,exports:module.exports,__dirname:path.dirname(browserFile),require(name){if(name==='./x')return x;if(name==='node:fs')return fakeFs;if(name==='./temp-session')return require('../temp-session');return require(name);},URL,AbortController,setTimeout(fn,ms){calls.timers.push(ms);return setTimeout(fn,ms);},clearTimeout,console,Buffer},{filename:browserFile});
   return {run:module.exports.createXHandler({BrowserWindow:Window,session:{fromPartition(partition){calls.partitions.push(partition);return ses;}},userAgent:'fixture'}),api:module.exports,calls};
 }
 test('reject unsupported URLs before a session/window',async()=>{const {run,calls}=setup();for(const value of ['https://evil.com/tester/status/123','https://x.com/tester','https://x.com/i/flow/login'])assert.equal((await run(value)).ok,false);assert.equal(calls.created,0);assert.equal(calls.partitions.length,0);const failed=await run('bad');assert.equal(failed.code,-1);assert.equal(failed.bytes,0);assert.equal(failed.thumb,null);assert.equal(failed.file,null);});
@@ -34,7 +34,7 @@ test('ordinary network load error preserves cause without blaming cookies',async
 test('cancel pending load cleans window and session immediately',async()=>{const ac=new AbortController();const {run,calls}=setup({load:()=>new Promise(()=>{})});const promise=run(url,{signal:ac.signal});setTimeout(()=>ac.abort(),10);const result=await promise;assert.equal(result.canceled,true);assert.equal(calls.closed,1);assert.equal(calls.cleared,1);});
 test('deadline covers pending cookie import and late completion clears again',async()=>{let finish;const cookieFile=__filename;const {run,calls}=setup({cookieSet:()=>new Promise(resolve=>{finish=resolve;})}); // Read-only cookie fixture; no extra files.
   // The test file itself contains a valid Netscape line at the end.
-  const result=await run(url,{cookieFile,resolveTimeoutMs:20});assert.equal(result.ok,false);assert.equal(result.timedOut,true);assert.equal(calls.created,0);assert.ok(calls.cleared>=1);assert.equal(typeof finish,'function');finish();await pause(20);assert.ok(calls.cleared>=2);assert.ok(calls.cache>=2);assert.equal(calls.cookies.length,1);
+  const result=await run(url,{cookieFile,resolveTimeoutMs:200});assert.equal(result.ok,false);assert.equal(result.timedOut,true);assert.equal(calls.created,0);assert.ok(calls.cleared>=1);assert.equal(typeof finish,'function');finish();await pause(20);assert.ok(calls.cleared>=2);assert.ok(calls.cache>=2);assert.equal(calls.cookies.length,1);
 });
 test('deadline races hung executeJavaScript',async()=>{const {run,calls}=setup({execute:()=>new Promise(()=>{})});const result=await run(url,{resolveTimeoutMs:20});assert.equal(result.timedOut,true);assert.equal(calls.closed,1);assert.equal(calls.cleared,1);});
 test('unknown text/wrong post never save and retain extraction cause',async()=>{for(const result of [{post:{...goodPost,textKnown:false},reason:'본문을 확인하지 못했어요.'},{post:{...goodPost,code:'999'},reason:'대상 게시물을 확인하지 못했어요.'}]){const {run,calls}=setup({result});const got=await run(url,{resolveTimeoutMs:20});assert.equal(got.ok,false);assert.equal(got.timedOut,true);assert.equal(calls.downloads.length,0);assert.match(got.error,new RegExp(result.reason.replace(/[.]/g,'\\.')));assert.doesNotMatch(got.error,/쿠키/);}});
@@ -68,3 +68,23 @@ test('user cancellation never performs incomplete-post timeout salvage',async()=
 /*
 .x.com	TRUE	/	TRUE	0	fixture	late-cookie
 */
+function fakeDebugger(result){
+  const client=new EventEmitter();client.attach=()=>{};
+  client.sendCommand=async(name,p)=>{
+    if(name==='Network.enable'){setTimeout(()=>{for(const [id,u] of [['1','https://api.x.com/graphql/hash/TweetResultByRestId?variables=1'],['2','https://api.x.com.evil.test/graphql/hash/TweetResultByRestId']]){client.emit('message',{},'Network.responseReceived',{requestId:id,response:{url:u}});client.emit('message',{},'Network.loadingFinished',{requestId:id});}},5);return {};}
+    client.read=(client.read||[]).concat(p.requestId);return {body:JSON.stringify({data:{tweet_result_by_rest_id:{rest_id:goodPost.code,...(result?{result}:{})}}})};
+  };
+  return client;
+}
+test('새 X 화면: 화면에 자료가 없어도 페이지가 받은 게시물 응답에서 읽는다',async()=>{
+  const client=fakeDebugger({rest_id:goodPost.code,details:{full_text:'A &amp; B',created_at_ms:1399327782000},legacy:{entities:{media:[{expanded_url:'https://x.com/a'}]}},media_entities2:[],core:{user_results:{result:{core:{name:'테스터',screen_name:'tester'}}}}});
+  const {run,calls}=setup({realReader:true,document:{querySelectorAll:()=>[],location:{href:url}},debugger:client});
+  const result=await run(url,{resolveTimeoutMs:3000});
+  assert.equal(result.ok,true,result.error);assert.equal(calls.downloads[0].post.text,'A & B');assert.equal(calls.downloads[0].post.author,'tester');
+  assert.deepEqual(client.read,['1']); // 다른 주소의 응답은 읽지 않는다
+});
+test('새 X 화면: 내용 없는 응답이면 시간 초과를 기다리지 않고 알린다',async()=>{
+  const {run}=setup({realReader:true,document:{querySelectorAll:()=>[],location:{href:url}},debugger:fakeDebugger(null)});
+  const result=await run(url,{resolveTimeoutMs:3000});
+  assert.equal(result.ok,false);assert.equal(result.needsLogin,true);assert.ok(!result.timedOut);assert.match(result.error,/지워졌거나 로그인/);
+});

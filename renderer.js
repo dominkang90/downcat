@@ -140,7 +140,7 @@ async function renderGallery() {
     const tile = document.createElement('div');
     tile.className = 'tile'; tile.title = it.name;
     tile.innerHTML = it.isText ? `<div class="vthumb">본문</div><div class="cap"></div>` : it.isVideo ? `<div class="vthumb">${ICON.video}</div><div class="cap"></div>`
-      : `<img loading="lazy" src="${toFileUrl(it.path)}" onerror="this.remove()" /><div class="cap"></div>`;
+      : `<img loading="lazy" src="${toFileUrl(it.path)}" data-on="img" /><div class="cap"></div>`;
     tile.querySelector('.cap').textContent = it.name;
     tile.onclick = async () => {
       if (it.isText) return openPostText(it.path);
@@ -173,10 +173,19 @@ function siteIcon(t, badge) {
   let host = '';
   try { const u = new URL(t.url); if (u.protocol === 'https:') host = u.host; } catch {}
   if (!/^[a-z0-9.-]+(:\d+)?$/i.test(host)) return ''; // 따옴표 등이 든 호스트로 HTML이 깨지지 않게
-  return `<img class="fav${badge ? ' badge' : ''}" alt="" src="https://${host}/apple-touch-icon.png" referrerpolicy="no-referrer" `
-    + (badge ? '' : `onload="this.parentNode.classList.add('hasfav')" `)
-    + `onerror="if(this.dataset.f)this.remove();else{this.dataset.f=1;this.src='https://${host}/favicon.ico'}" />`;
+  return `<img class="fav${badge ? ' badge' : ''}" alt="" src="https://${host}/apple-touch-icon.png" referrerpolicy="no-referrer" data-on="${badge ? 'badge' : 'icon'}" />`;
 }
+// 그림을 불러왔거나 못 불러왔을 때. 태그 안 onload·onerror는 화면 보안 정책(CSP)이 막아서 문서 한 곳에서 받는다.
+document.addEventListener('error', (e) => {
+  const i = e.target, on = i && i.dataset && i.dataset.on;
+  if (!on) return;
+  if (on === 'img' || i.dataset.f) { i.remove(); return; }
+  i.dataset.f = '1'; i.src = new URL('/favicon.ico', i.src).href; // 큰 아이콘이 없으면 작은 아이콘을 한 번 더
+}, true);
+document.addEventListener('load', (e) => {
+  const i = e.target;
+  if (i && i.dataset && i.dataset.on === 'icon') i.parentNode.classList.add('hasfav');
+}, true);
 function thumbHtml(t) {
   const V = window.VideoSource;
   const vs = V && (V.videoSource(t.playUrl) || V.videoSource(t.url));
@@ -184,7 +193,7 @@ function thumbHtml(t) {
   const src = t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb)
     : HTTPS_IMG.test(t.thumbUrl || '') ? t.thumbUrl
     : vs && HTTPS_IMG.test(vs.thumb || '') ? vs.thumb : null;
-  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" onerror="this.remove()" />` + siteIcon(t, true);
+  if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" data-on="img" />` + siteIcon(t, true);
   if (t.documentFile) return ICON.text;
   return monogram(t) + siteIcon(t);
 }

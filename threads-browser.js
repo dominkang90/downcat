@@ -3,8 +3,8 @@
 // Threads 페이지에는 Node 권한/앱 preload를 절대 넣지 않는다.
 const fs=require('node:fs');
 const path=require('node:path');
-const crypto=require('node:crypto');
 const threads=require('./threads');
+const {takeTempSession}=require('./temp-session');
 const coreSource=fs.readFileSync(path.join(__dirname,'threads.js'),'utf8');
 const delay=require('node:timers/promises').setTimeout;
 
@@ -35,8 +35,9 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
     onEvent({type:'start',tool:'threads',url:target.url});
     onEvent({type:'log',line:target.kind==='share'?'공유 링크가 가리키는 실제 게시물을 확인하고 있어요.':'Threads 게시물을 브라우저에서 읽고 있어요.',isErr:false});
     const persistent=!!options.useCookie && !options.cookieFile;
-    const ses=session.fromPartition(persistent ? 'persist:downcat' : 'downcat-threads-'+crypto.randomBytes(8).toString('hex'),{cache:false});
-    let win;let timeout;let abortListener;let loginRedirect=false;let statusCode=0;let lastPost=null;let loginSeen=0;
+    const temp=persistent?null:takeTempSession(session,'threads');
+    const ses=temp?temp.ses:session.fromPartition('persist:downcat',{cache:false});
+    let win;let timeout;let abortListener;let loginRedirect=false;let invalidPost=false;let statusCode=0;let lastPost=null;let loginSeen=0;
     const ac=new AbortController();
     const forwardAbort=()=>ac.abort();
     options.signal?.addEventListener('abort',forwardAbort,{once:true});
@@ -56,13 +57,15 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
       win.webContents.setWindowOpenHandler(()=>({action:'deny'}));
       const restrict=(event,url)=>{if(!threads.isThreadsUrl(url)){event.preventDefault();if(/instagram\.com\//i.test(url))loginRedirect=true;}};
       win.webContents.on('will-navigate',restrict);win.webContents.on('will-redirect',restrict);
-      win.webContents.on('did-navigate',(_e,_u,code)=>{statusCode=code;});
+      // 볼 수 없는 게시물은 404가 아니라 첫 화면(/?error=invalid_post)으로 돌려보낸다
+      win.webContents.on('did-navigate',(_e,u,code)=>{statusCode=code;try{invalidPost=new URL(u).searchParams.get('error')==='invalid_post';}catch{}});
       timeout=setTimeout(()=>ac.abort(new Error('Threads 페이지를 읽는 시간이 초과됐어요.')),options.resolveTimeoutMs || 45000);
       const abortPromise=new Promise((_,reject)=>{abortListener=()=>reject(ac.signal.reason || new Error('취소했어요.'));if(ac.signal.aborted)abortListener();else ac.signal.addEventListener('abort',abortListener,{once:true});});
       await Promise.race([win.loadURL(target.url),abortPromise]);
       const script=extractionScript(target.url);let result;
       while(!ac.signal.aborted) {
         if(statusCode===404) return threads.failure('삭제되었거나 찾을 수 없는 게시물이에요.');
+        if(invalidPost) return threads.failure('Threads가 이 게시물을 보여주지 않아요. 지워졌거나 로그인해야 볼 수 있는 글이에요.',{needsLogin:!persistent && !options.cookieFile,unavailable:true});
         if(statusCode===429) return threads.failure('Threads 요청이 많아 잠시 제한됐어요. 기다렸다 다시 시도해주세요.',{rateLimited:true});
         if(loginRedirect) return threads.failure('Threads 로그인이 필요해요. 게시물 주소를 입력한 뒤 로그인 버튼으로 로그인하고 창을 닫아주세요.',{needsLogin:true});
         result=await Promise.race([win.webContents.executeJavaScript(script),abortPromise]);
@@ -95,7 +98,7 @@ function createSinglePostHandler({BrowserWindow,session,userAgent}) {
       options.signal?.removeEventListener('abort',forwardAbort);
       if(abortListener)ac.signal.removeEventListener('abort',abortListener);
       if(win && !win.isDestroyed())win.destroy();
-      if(!persistent){await ses.clearStorageData().catch(()=>{});await ses.clearCache().catch(()=>{});}
+      if(temp)await temp.release(!ac.signal.aborted);
     }
   };
 }

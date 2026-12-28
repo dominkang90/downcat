@@ -182,11 +182,11 @@ test('썸네일 대체: 그림이 없으면 YouTube는 영상 번호로 만든 �
   assert.match(yt, /<img src="https:\/\/i\.ytimg\.com\/vi\/z\/hqdefault\.jpg"/);
   assert.match(yt, /class="mono"[^>]*>Y</); // 그림 밑에 첫 글자를 깔아 둔다
   assert.match(yt, /<img class="fav badge"[^>]*src="https:\/\/www\.youtube\.com\/apple-touch-icon\.png"/); // 그림이 있으면 사이트 표시는 구석에 작게
-  assert.doesNotMatch(yt, /fav badge[^>]*onload/); // 구석 표시는 첫 글자를 감추지 않는다
+  assert.match(yt, /fav badge[^>]*data-on="badge"/); // 구석 표시는 첫 글자를 감추지 않는다
   const th = h.evaluate("thumbHtml({ url: 'https://www.threads.com/@a/post/1', status: 'fail' })");
   assert.doesNotMatch(th, /<img (?!class="fav")/); // 썸네일 그림은 없고
   assert.match(th, />T<\/span><img class="fav"[^>]*src="https:\/\/www\.threads\.com\/apple-touch-icon\.png"/); // 첫 글자 위에 그 사이트의 아이콘
-  assert.match(th, /favicon\.ico/); // 큰 아이콘이 없으면 favicon.ico
+  assert.match(th, /data-on="icon"/); // 못 불러왔을 때 favicon.ico로 바꾸는 일은 문서의 error 이벤트가 맡는다(CSP가 태그 안 코드를 막는다)
   assert.doesNotMatch(h.evaluate("thumbHtml({ url: 'http://a.com/x' })"), /<img/); // https가 아니면 아이콘도 부르지 않는다
   // 같은 사이트는 늘 같은 색
   assert.equal(h.evaluate("monogram({ url: 'https://m.threads.com/x' })"), h.evaluate("monogram({ url: 'https://www.threads.com/y' })"));

@@ -36,7 +36,7 @@ async function downloadProfile(target,options={},onEvent=()=>{}) {
       else if(r.noMedia){profile.skipped++;consecutiveFailures=0;}
       else {profile.failed++;consecutiveFailures++;}
       results.push({url:urls[i],status:r.canceled?'canceled':r.ok?'done':r.noMedia?'skipped':'failed',count:r.count || 0,error:r.error || null});
-      needsLogin=!!r.needsLogin;rateLimited=!!r.rateLimited;
+      needsLogin=!!r.needsLogin && !r.unavailable;rateLimited=!!r.rateLimited;
       if(canceled || needsLogin || rateLimited || consecutiveFailures>=3){fatal=r.error || '연속 오류로 추가 요청을 멈췄어요.';break;}
     }catch(e){canceled=!!options.signal?.aborted;fatal=canceled?'취소했어요.':'프로필 다운로드를 중단했어요.';break;}
   }

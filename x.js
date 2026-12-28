@@ -13,15 +13,19 @@ function parsePostUrl(value){
 function isMediaUrl(value){
   try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&/^(?:pbs|video)\.twimg\.com$/i.test(u.hostname);}catch{return false;}
 }
+// X는 본문의 & < > 를 HTML 기호(&amp; 등)로 바꿔 보낸다.
+const unescapeText=s=>s.replace(/&(amp|lt|gt);/g,(_,k)=>({amp:'&',lt:'<',gt:'>'})[k]);
 function normalizePost(raw,id){
+  // 2026-12 새 X 화면은 본문을 details에, 미디어를 media_entities2에 담는다. legacy에는 주소 없는 껍데기만 남는다.
+  const details=raw.details||{};
   const legacy=raw.legacy||raw,user=raw.core?.user_results?.result||raw.user||{};
   const author=user.core?.screen_name||user.legacy?.screen_name||user.screen_name||'unknown';
   const authorKnown=author!=='unknown'&&/^[a-z0-9_]{1,50}$/i.test(author);
   const authorName=user.core?.name||user.legacy?.name||user.name||'';
   const note=raw.note_tweet?.note_tweet_results?.result||raw.note_tweet?.result||raw.note_tweet;
-  const text=typeof note?.text==='string'?note.text:typeof legacy.full_text==='string'?legacy.full_text:typeof legacy.text==='string'?legacy.text:null;
-  const stamp=legacy.created_at||raw.created_at;
-  const supplied=legacy.extended_entities?.media??raw.extended_entities?.media??legacy.entities?.media;
+  const text=typeof note?.text==='string'?note.text:typeof details.full_text==='string'?unescapeText(details.full_text):typeof legacy.full_text==='string'?legacy.full_text:typeof legacy.text==='string'?legacy.text:null;
+  const stamp=legacy.created_at||raw.created_at||(Number.isFinite(details.created_at_ms)?new Date(details.created_at_ms).toISOString():null);
+  const supplied=raw.media_entities2??legacy.extended_entities?.media??raw.extended_entities?.media??legacy.entities?.media;
   const mediaKnown=Array.isArray(supplied)||(supplied==null&&!!legacy.entities&&typeof legacy.entities==='object');
   const items=Array.isArray(supplied)?supplied:[];
   const media=[];let incomplete=!mediaKnown;
@@ -41,7 +45,7 @@ function extractPost(payloads,id){
   while(stack.length&&scanned++<100000){
     const o=stack.pop();if(!o||typeof o!=='object'||seen.has(o)||typeof o.nodeType==='number')continue;seen.add(o);
     const code=String(o.rest_id||o.id_str||o.legacy?.id_str||'');
-    if(code===id&&(o.legacy?.full_text!==undefined||o.full_text!==undefined||o.text!==undefined||o.note_tweet)){
+    if(code===id&&(o.details?.full_text!==undefined||o.legacy?.full_text!==undefined||o.full_text!==undefined||o.text!==undefined||o.note_tweet)){
       candidates.push(normalizePost(o,id));
     }
     for(const[k,v]of Object.entries(o))if(!['_owner','return','child','sibling','stateNode','alternate','_debugOwner'].includes(k)&&v&&typeof v==='object')stack.push(v);

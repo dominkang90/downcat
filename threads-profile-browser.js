@@ -1,5 +1,5 @@
 'use strict';
-const fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto');
+const fs=require('node:fs'),path=require('node:path'),{takeTempSession}=require('./temp-session');
 const MAX_BODY=15*1024*1024;
 function allowedHost(host){return /^(?:[a-z0-9-]+\.)*(?:threads\.(?:com|net)|instagram\.com)$/i.test(host);}
 function threadUrl(value){try{const u=new URL(value);return u.protocol==='https:' && /^(?:[a-z0-9-]+\.)*threads\.(?:com|net)$/i.test(u.hostname);}catch{return false;}}
@@ -15,7 +15,7 @@ function createProfileCollector({BrowserWindow,session,userAgent,parseCookieFile
     const interval=positive(options.pollIntervalMs,2000), timeoutMs=positive(options.timeoutMs,600000), maxRounds=Math.floor(positive(options.maxRounds,300));
     const persistent=!!options.useCookie && !options.cookieFile;
     const ac=new AbortController();
-    let ses,win,timer,abortListener,debuggerClient,debuggerAttached=false,debuggerListener;
+    let ses,temp,win,timer,abortListener,debuggerClient,debuggerAttached=false,debuggerListener;
     let loginRedirect=false,status=0,networkStatus=0,disposed=false,networkSeen=false,networkHasNext=null,networkSeq=0,lastBodySeq=0;
     const responses=new Map(),pendingBodies=new Set();
     const forwardAbort=()=>ac.abort({kind:'canceled'});
@@ -34,8 +34,8 @@ function createProfileCollector({BrowserWindow,session,userAgent,parseCookieFile
       const pagePath=path.join(__dirname,'threads-profile-page.js');
       const pageSource=fs.readFileSync(pagePath,'utf8'),reader=require(pagePath);
       const script=name=>'(()=>{const module={exports:{}};'+pageSource+'\nreturn module.exports.'+name+'(document,'+JSON.stringify(target.username)+');})()';
-      ses=session.fromPartition(persistent?'persist:downcat':'downcat-profile-'+crypto.randomBytes(8).toString('hex'),{cache:false});
-      if(!persistent){ses.setPermissionRequestHandler((_wc,_p,cb)=>cb(false));ses.setPermissionCheckHandler(()=>false);}
+      if(persistent)ses=session.fromPartition('persist:downcat',{cache:false});
+      else {temp=takeTempSession(session,'profile');ses=temp.ses;}
       check();
       if(options.cookieFile){
         const stat=fs.statSync(options.cookieFile);if(stat.size>5000000)throw new Error('쿠키 파일이 너무 커요.');
@@ -54,6 +54,8 @@ function createProfileCollector({BrowserWindow,session,userAgent,parseCookieFile
       wc.on('did-navigate',(_event,_url,code)=>{status=Number(code)||0;if([401,403,429].includes(status))ac.abort({kind:'http-status'});});
       debuggerClient=wc.debugger;
       if(debuggerClient && typeof debuggerClient.attach==='function'){
+        await guarded(()=>win.loadURL('about:blank')); // 빈 창에는 아직 붙을 페이지가 없어 Network.enable이 끝나지 않는다
+        status=0;
         try{
           debuggerClient.attach('1.3');debuggerAttached=true;
           debuggerListener=(_event,method,params={})=>{
@@ -131,7 +133,7 @@ function createProfileCollector({BrowserWindow,session,userAgent,parseCookieFile
       if(debuggerListener && debuggerClient){try{debuggerClient.removeListener('message',debuggerListener);}catch{}}
       if(debuggerAttached){try{debuggerClient.detach();}catch{}}
       if(win){try{if(!win.isDestroyed())win.destroy();}catch{}}
-      if(ses && !persistent){try{await ses.clearStorageData();}catch{}try{await ses.clearCache();}catch{}}
+      if(temp)await temp.release(!ac.signal.aborted);
     }
   };
 }

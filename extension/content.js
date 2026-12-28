@@ -145,6 +145,11 @@ function renderPanel(res, pageUrl) {
     fallbackList(pageUrl);
     return;
   }
+  if (res.bestOnly) { // 화질을 고를 수 없는 사이트(X·Threads·텔레그램)
+    makeHeader(activeVideo && activeVideo.poster, res.title);
+    listEl.append(row('가장 좋은 화질로 받기', '게시물 전체', () => send(pageUrl, 'auto')));
+    return;
+  }
   makeHeader(res.thumbnail || (activeVideo && activeVideo.poster), res.title);
   const V = res.video || [], A = res.audio || [];
   const tabV = tabButton('영상 ' + V.length), tabA = tabButton('오디오 ' + A.length);

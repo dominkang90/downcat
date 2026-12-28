@@ -21,3 +21,9 @@ test('실제 engine은 모든 X 모드에서 전용 처리, done 한 번',async(
 
 test('같은 ID 후보에서 긴 note 본문과 전체 미디어를 독립적으로 보존',()=>{const fullMedia=raw([photo,video],'잘린 본문');const fullText=raw([photo],'legacy');fullText.note_tweet={text:'전체 본문은 여기까지입니다.'};const p=x().extractPost([fullText,fullMedia],'1234567890123456789');assert.equal(p.text,'전체 본문은 여기까지입니다.');assert.equal(p.media.length,2);});
 test('미디어 없는 불완전 후보가 HLS 누락을 성공으로 바꾸지 않음; MP4 확보시 복구',()=>{const hls=raw([{...video,video_info:{variants:[video.video_info.variants[0]]}}]);const missing={...raw()};delete missing.extended_entities;const p=x().extractPost([hls,missing],'1234567890123456789');assert.equal(p.incomplete,true);assert.equal(p.expectedCount,1);assert.equal(x().extractPost([missing],'1234567890123456789').incomplete,true);const recovered=x().extractPost([hls,raw([video])],'1234567890123456789');assert.equal(recovered.incomplete,false);assert.equal(recovered.media.length,1);});
+test('새 X 응답(details·media_entities2)에서 본문·날짜·사진·최고 화질 영상을 읽음',()=>{
+  const id='1234567890123456789',core={user_results:{result:{core:{name:'테스터',screen_name:'tester'}}}};
+  const p=x().extractPost([{data:{tweet_result_by_rest_id:{rest_id:id,result:{rest_id:id,core,details:{full_text:'A&amp;M &lt;글&gt; &amp;lt;',created_at_ms:1399327782000},legacy:{entities:{media:[{expanded_url:'https://x.com/a'}]}},media_entities2:[photo,video]}}}}],id);
+  assert.equal(p.text,'A&M <글> &lt;');assert.equal(p.author,'tester');assert.equal(p.publishedAt,'2014-05-05T22:09:42.000Z');
+  assert.equal(p.incomplete,false);assert.equal(p.media.length,2);assert.equal(p.media[1].kind,'video');assert.doesNotMatch(p.media[1].url,/low|m3u8/);
+});
