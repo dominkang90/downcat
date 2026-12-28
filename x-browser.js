@@ -45,6 +45,25 @@ function httpFailure(code) {
   if(code>=400)return failure('X 페이지를 불러오지 못했어요 (HTTP '+code+').');
   return null;
 }
+// 새 X 화면은 게시물 자료를 화면 속성에 싣지 않는다. 페이지가 스스로 받는 게시물 응답을 옆에서 읽는다(요청을 더 보내지 않는다).
+function isPostResponse(value) {
+  try {const u=new URL(value);return allowedNavigation(value) && /\/graphql\/[^/]+\/Tweet(?:ResultByRestId|Detail)$/.test(u.pathname);}catch{return false;}
+}
+async function watchResponses(client,payloads) {
+  const wanted=new Set();
+  client.attach('1.3');
+  client.on('message',(_event,method,params={})=>{
+    if(method==='Network.responseReceived' && isPostResponse(params.response?.url))wanted.add(params.requestId);
+    else if(method==='Network.loadingFinished' && wanted.delete(params.requestId) && !(params.encodedDataLength>10000000)){
+      Promise.resolve(client.sendCommand('Network.getResponseBody',{requestId:params.requestId})).then(r=>{
+        payloads.push(JSON.parse(r.base64Encoded?Buffer.from(r.body,'base64').toString('utf8'):r.body));
+      }).catch(()=>{}); // 못 읽으면 예전처럼 화면에서 찾는다
+    }
+  });
+  await client.sendCommand('Network.enable');
+}
+// 게시물 응답은 왔는데 내용이 비었으면 지워졌거나 로그인해야 보이는 글이다.
+const isMissing=(payloads,id)=>payloads.some(p=>{const r=p?.data?.tweet_result_by_rest_id;return r && String(r.rest_id)===id && !r.result;});
 function createXHandler({BrowserWindow,session,userAgent}) {
   return async function downloadX(value,options={},onEvent=()=>{}) {
     if(options.signal?.aborted)return failure('취소했어요.',{canceled:true});
@@ -100,6 +119,12 @@ function createXHandler({BrowserWindow,session,userAgent}) {
       win.webContents.on('will-redirect',restrict);
       win.webContents.on('did-navigate',(_event,_url,code)=>{statusCode=Number(code)||0;});
       win.webContents.on('did-fail-load',(_event,code,description,_url,isMainFrame)=>{if(isMainFrame!==false)loadError=new Error(description || 'Chromium 오류 '+code);});
+      const payloads=[],client=win.webContents.debugger;
+      if(client){
+        await race(()=>win.loadURL('about:blank')); // 빈 창에는 아직 붙을 페이지가 없어 Network.enable이 끝나지 않는다
+        await race(()=>watchResponses(client,payloads));
+        statusCode=0;
+      }
       await race(()=>win.loadURL(target.url));
       const script=extractionScript(target.url);
       let post;
@@ -110,7 +135,9 @@ function createXHandler({BrowserWindow,session,userAgent}) {
         stage='X 게시물 데이터 읽기';
         const result=await race(()=>win.webContents.executeJavaScript(script));
         if(result?.loginWall)return failure('X 로그인이 필요해요. 앱에서 로그인한 뒤 다시 시도해주세요.',{needsLogin:true});
-        const candidate=result?.post;
+        const seen=payloads.length?x.extractPost(payloads,target.id):null;
+        const candidate=seen && (!result?.post || result.post.incomplete)?seen:result?.post;
+        if(!candidate && isMissing(payloads,target.id))return failure('X가 이 게시물을 보여주지 않아요. 지워졌거나 로그인해야 볼 수 있는 글이에요.',{needsLogin:!options.useCookie && !options.cookieFile});
         const exact=candidate && String(candidate.code)===String(target.id || target.code);
         if(exact && candidate.authorKnown===true && candidate.textKnown===true)lastExactPost=candidate;
         if(exact && candidate.authorKnown===true && candidate.textKnown===true && !candidate.incomplete){post=candidate;break;}
