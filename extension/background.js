@@ -8,13 +8,25 @@ importScripts('shared.js'); // browserDownloadable, siteFolder
 // 새로 고치면 스크립트·화면은 새 파일로 바뀌고 저장해 둔 연결(토큰)은 남는다(시험용 크로미움에서 확인).
 // shortcut: manifest.json의 변화(권한·버전 표시)는 이 방법으로 안 바뀌고 브라우저를 다시 켜야 적용된다. 권한을 바꾸는 판에서는 안내가 필요하다.
 const diskVersion = async () => (await (await fetch(chrome.runtime.getURL('manifest.json'), { cache: 'no-store' })).json()).version;
+// 보내는 중에 새로 고치면 앱에는 도착했는데 화면에는 '확장 오류'가 뜬다. 하던 일이 끝나고 답을 전할 틈을 준 뒤에 한다.
+let working = 0, reloadTo = null;
+async function busy(job) {
+  working++;
+  try { return await job; } finally { working--; if (reloadTo) setTimeout(reloadIfIdle, 1500); }
+}
+async function reloadIfIdle() {
+  if (!reloadTo || working) return;
+  await chrome.storage.local.set({ codeVersion: reloadTo }); // 먼저 적어 둬서 되풀이하지 않는다
+  if (!working) chrome.runtime.reload();
+}
 async function selfUpdate() {
   try {
     const disk = await diskVersion();
     const { codeVersion } = await chrome.storage.local.get('codeVersion');
     if (codeVersion === disk) return;
-    await chrome.storage.local.set({ codeVersion: disk }); // 먼저 적어 둬서 되풀이하지 않는다
-    if (codeVersion) chrome.runtime.reload();              // 처음 불러왔을 때는 적기만 한다
+    if (!codeVersion) { await chrome.storage.local.set({ codeVersion: disk }); return; } // 처음 불러왔을 때는 적기만 한다
+    reloadTo = disk;
+    await reloadIfIdle();
   } catch { /* 다음에 다시 본다 */ }
 }
 selfUpdate();
@@ -36,8 +48,9 @@ chrome.runtime.onInstalled.addListener(async (details) => {
 // ---- 동영상/미디어 스트림 감지: 탭마다 오간 미디어 요청 URL을 모은다(팝업 "리소스 수집기"용) ----
 // ponytail: 서비스워커가 잠들면 목록이 비워짐(메모리 Map). 페이지가 재생되면 다시 잡히니 감수.
 const streamsByTab = new Map(); // tabId -> Map<url, {url, kind}>
-const STREAM_RE = /\.(m3u8|mpd|m4s)(\?|$)/i;                 // HLS/DASH 조각 스트림 → yt-dlp
-const VIDEO_RE = /\.(mp4|webm|mkv|mov|m4v|avi|ts)(\?|$)/i;
+const STREAM_RE = /\.(m3u8|mpd)(\?|$)/i;                     // HLS/DASH 목록 파일 → yt-dlp
+const VIDEO_RE = /\.(mp4|webm|mkv|mov|m4v|avi)(\?|$)/i;      // 몇 초짜리 조각(.ts·.m4s)은 모으지 않는다. 영상 하나에 수백 개가 쌓인다
+const MAX_STREAMS = 200;                                    // 탭 하나에서 모으는 개수
 const AUDIO_RE = /\.(mp3|m4a|aac|flac|wav|ogg|opus)(\?|$)/i;
 
 function classifyUrl(url) {
@@ -54,7 +67,7 @@ chrome.webRequest.onBeforeRequest.addListener(
     if (!kind) return;
     let m = streamsByTab.get(d.tabId);
     if (!m) { m = new Map(); streamsByTab.set(d.tabId, m); }
-    if (!m.has(d.url)) m.set(d.url, { url: d.url, kind });
+    if (!m.has(d.url) && m.size < MAX_STREAMS) m.set(d.url, { url: d.url, kind });
   },
   { urls: ['<all_urls>'], types: ['media', 'xmlhttprequest', 'other'] }
 );
@@ -68,8 +81,8 @@ chrome.tabs.onRemoved.addListener((tabId) => streamsByTab.delete(tabId));
 // 팝업의 "이 페이지 보내기"·"리소스 수집기"가 배경과 대화한다(토큰·쿠키·referer 로직 재사용).
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg) return;
-  if (msg.type === 'send' && msg.url) { sendToDowncat(msg.url, msg.mode || 'auto', msg.tab || sender.tab, msg.format).then(sendResponse); return true; } // async 응답
-  if (msg.type === 'probe' && msg.url) { probeViaBridge(msg.url, sender.tab).then(sendResponse); return true; } // 포맷 목록 조회
+  if (msg.type === 'send' && msg.url) { busy(sendToDowncat(msg.url, msg.mode || 'auto', msg.tab || sender.tab, msg.format)).then(sendResponse); return true; } // async 응답
+  if (msg.type === 'probe' && msg.url) { busy(probeViaBridge(msg.url, sender.tab)).then(sendResponse); return true; } // 포맷 목록 조회
   if (msg.type === 'appOn') { fetch(`${BRIDGE}/ping`).then((r) => r.ok, () => false).then(sendResponse); return true; } // 페이지 버튼 글자용
   if (msg.type === 'getStreams') {
     // 팝업은 tabId를 주고, content script는 안 주니 보낸 탭(sender)으로 대체
@@ -82,12 +95,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId !== MENU_ID) return;
-  // 링크를 우클릭했으면 그 링크, 미디어면 그 미디어 주소
-  const url = info.linkUrl || info.srcUrl;
-  if (!url) { flash('보낼 주소를 못 찾음'); return; }
-  // 링크는 가속 파일로(aria2), 미디어는 엔진이 판단(auto: 직링→aria2, m3u8→yt-dlp)
-  const mode = info.linkUrl ? 'file' : 'auto';
-  sendToDowncat(url, mode, tab);
+  const target = menuTarget(info);
+  if (!target) { flash('보낼 주소를 못 찾음'); return; }
+  busy(sendToDowncat(target.url, target.mode, tab));
 });
 
 // 토큰: [연결하기]로 받아 옵션에 저장한 값
@@ -169,15 +179,21 @@ async function sendToDowncat(url, mode, tab, format) {
   if (token) {
     // yt-dlp(동영상/포맷) 경로엔 쿠키를 안 보낸다 — 유튜브 로그인 쿠키가 포맷을 못 받게 만들고,
     // probe(쿠키X)와 포맷 id도 어긋난다. 쿠키는 직링 파일(mode file/image/auto)에만 필요.
-    const ytPath = mode === 'video' || !!format;
+    const ytPath = mode === 'video' || !!format || /^https?:\/\/([\w-]+\.)*(youtube\.com|youtu\.be)\//i.test(url);
     let cookies = [];
     if (!ytPath) { try { cookies = await chrome.cookies.getAll({ url }); } catch { /* 쿠키 못 읽어도 진행 */ } }
     const referer = tab && tab.url && /^https?:/i.test(tab.url) ? tab.url : undefined;
-    const body = JSON.stringify({ url, mode, referer, userAgent: navigator.userAgent, cookies, format });
+    const body = (ck) => JSON.stringify({ url, mode, referer, userAgent: navigator.userAgent, cookies: ck, format });
+    const wake = !browserDownloadable(url, mode);
     // 브라우저가 혼자 못 받는 것(유튜브 등 스트리밍·페이지)만 꺼진 앱을 켜서 보낸다. 직링 파일은 앱을 깨우지 않고 아래 폴백으로.
-    const res = await bridgePost('/add', token, body, !browserDownloadable(url, mode));
+    let res = await bridgePost('/add', token, body(cookies), wake);
+    if (res && res.status === 413 && cookies.length) res = await bridgePost('/add', token, body([]), wake); // 쿠키가 너무 크면 빼고 다시
     if (res && res.ok) { flash('받냥이에 보냈어요 ✅', '✓'); return { ok: true, via: 'app' }; }
     if (res && res.status === 403) { flash('연결이 끊겼어요 — 옵션에서 [연결하기]'); return { ok: false, error: '토큰 불일치 — 확장 옵션에서 [연결하기]를 다시 눌러 주세요' }; }
+    if (res && res.status === 400) { // 앱은 켜져 있는데 받을 수 없는 요청이다. '못 켰어요'라고 하지 않는다
+      const why = (await res.json().catch(() => ({}))).error || '받을 수 없는 주소예요';
+      flash(why); return { ok: false, error: why };
+    }
     // 앱 꺼짐·503(창 준비 안 됨) 등은 아래 브라우저 폴백으로
   }
   // 2) 앱이 없으면: 직링 파일은 브라우저 내장 다운로더로 단독 처리(쿠키는 브라우저가 자동 첨부)

@@ -83,7 +83,7 @@ function createXHandler({BrowserWindow,session,userAgent}) {
           const stat=await fs.promises.stat(options.cookieFile);ac.signal.throwIfAborted();
           if(stat.size>5000000)throw new Error('쿠키 파일이 너무 커요. 올바른 cookies.txt를 선택해주세요.');
           const text=await fs.promises.readFile(options.cookieFile,'utf8');ac.signal.throwIfAborted();
-          for(const cookie of parseCookieFile(text)){ac.signal.throwIfAborted();await ses.cookies.set(cookie);ac.signal.throwIfAborted();}
+          for(const cookie of parseCookieFile(text)){ac.signal.throwIfAborted();await ses.cookies.set(cookie).catch(()=>{});ac.signal.throwIfAborted();}
         })();
         // Electron cookies.set cannot be canceled. Re-clear after its late completion,
         // so a canceled import cannot repopulate the already-cleaned temporary session.

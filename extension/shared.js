@@ -9,6 +9,19 @@ function browserDownloadable(url, mode) {
   return mode === 'file' || mode === 'image';                // 직링 파일/이미지만
 }
 
+// 우클릭한 것을 무엇으로 보낼지 정한다: { url, mode } 또는 보낼 주소가 없으면 null.
+// 링크라고 다 파일은 아니다. 유튜브 영상 링크 같은 페이지 주소를 file로 보내면 웹페이지(HTML)를 받아 버린다.
+const FILE_RE = /\.(zip|7z|rar|tar|gz|tgz|bz2|xz|exe|msi|dmg|pkg|apk|iso|img|bin|pdf|epub|mobi|mp3|m4a|aac|ogg|opus|flac|wav|mp4|mkv|webm|mov|m4v|avi|docx?|xlsx?|pptx?|jpe?g|png|gif|webp|avif|bmp)$/i;
+function isFileUrl(url) { try { return FILE_RE.test(new URL(url).pathname); } catch { return false; } }
+function menuTarget(info) {
+  const http = (u) => /^https?:\/\//i.test(u || '');
+  if (http(info.linkUrl)) return { url: info.linkUrl, mode: isFileUrl(info.linkUrl) ? 'file' : 'auto' };
+  if (http(info.srcUrl)) return { url: info.srcUrl, mode: info.mediaType === 'image' || isFileUrl(info.srcUrl) ? 'file' : 'auto' };
+  // 스트리밍 사이트의 영상은 주소가 blob:이라 밖에서 못 받는다. 그 영상이 있는 페이지를 보낸다.
+  const page = info.frameUrl || info.pageUrl;
+  return info.mediaType !== 'image' && http(page) ? { url: page, mode: 'video' } : null;
+}
+
 // 확장이 혼자 받은 파일을 둘 폴더(브라우저 다운로드 폴더 기준). 보고 있던 페이지의 사이트 이름을 쓴다.
 function siteFolder(pageUrl, fileUrl) {
   for (const value of [pageUrl, fileUrl]) {
@@ -30,4 +43,4 @@ function versionLess(a, b) {
   return false;
 }
 
-if (typeof module !== 'undefined') module.exports = { browserDownloadable, siteFolder, versionLess };
+if (typeof module !== 'undefined') module.exports = { browserDownloadable, menuTarget, siteFolder, versionLess };

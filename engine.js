@@ -1,7 +1,8 @@
 'use strict';
 // 받냥이 다운로드 엔진: URL을 보고 yt-dlp(영상) 또는 gallery-dl(이미지)로 넘겨 받는다.
 // GUI(main.js)에서 require 해서 쓰고, 터미널에서 `node engine.js <URL>`로도 쓴다.
-const { spawn, execFileSync } = require('child_process');
+const { execFileSync } = require('child_process');
+const proc = require('./proc');
 const fs = require('fs');
 const path = require('path');
 const threads = require('./threads');
@@ -172,7 +173,8 @@ function ytdlpArgs(url, outDir, o) {
     // 받은(또는 이미 있던) 파일의 최종 경로를 한 줄씩 찍게 한다 → 집계가 옆 작업과 안 섞임
     '--print', 'after_move:DCFILE:%(filepath)s', '--no-simulate',
     '--progress', // --print는 --quiet를 켜서 진행률 줄(DLPCT)을 끈다. 다시 켠다
-    '-o', path.join(outDir, '%(extractor)s', '%(uploader)s', `${prefix}%(title)s [%(id)s].%(ext)s`),
+    '-o', path.join(outDir, '%(extractor)s', '%(uploader)s', // 확장에서 화질을 고르면 이름에 화질 번호를 붙인다. 이름이 같으면 yt-dlp가 '이미 받음'으로 보고 다른 화질을 안 받는다
+      `${prefix}%(title)s [%(id)s]${o.format ? ' %(format_id)s' : ''}.%(ext)s`),
   ];
   const h = o.ytHeight ? `[height<=${o.ytHeight}]` : '';
   if (o.format) args.push('-f', o.format);              // 확장에서 고른 특정 포맷(화질) 우선
@@ -218,7 +220,7 @@ function scanNew(dir, since, acc) {
   let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
   for (const e of ents) {
     const full = path.join(dir, e.name);
-    if (e.isDirectory()) scanNew(full, since, acc);
+    if (e.isDirectory()) { if (e.name !== '.downcat-part') scanNew(full, since, acc); } // 받는 중인 임시 폴더는 세지 않는다
     else {
       let st; try { st = fs.statSync(full); } catch { continue; }
       // birthtime(로컬 생성시각) 사용. mtime은 서버 원본 날짜라 못 씀.
@@ -235,7 +237,9 @@ function scanNew(dir, since, acc) {
 // 영상만 받았으면(이미지 썸네일 없음) ffmpeg로 1초 지점 한 장면을 뽑아 카드 썸네일로 쓴다.
 let THUMBS_DIR = path.join(__dirname, 'thumbs');
 function setThumbsDir(dir) { THUMBS_DIR = dir; }
-function extractThumb(video) {
+// 미리보기 그림은 덤이다. ffmpeg가 깨졌거나 막혀 있어도(실행하는 순간 예외) 받기는 끝나야 한다.
+async function extractThumb(video) { try { return await makeThumb(video); } catch { return null; } }
+function makeThumb(video) {
   const ffDir = findFfmpeg();
   if (ffDir === null) return Promise.resolve(null); // ffmpeg 없으면 아이콘으로 표시
   const ffmpeg = ffDir ? (binFile('ffmpeg') || path.join(ffDir, 'ffmpeg')) : 'ffmpeg'; // Windows: ffmpeg.exe, 맥: ffmpeg
@@ -401,20 +405,19 @@ async function download(url, opts, onEvent) {
 
 // 도구 하나를 실제로 돌린다. 'done' 이벤트는 안 보낸다(download가 마지막에 한 번 보냄).
 async function runTool(tool, url, outDir, opts, onEvent) {
-  // aria2 경로: aria2.js에 위임하고, 파일 집계는 아래 yt-dlp 폴백과 같은 scanNew를 재사용한다(DRY).
+  // aria2 경로: aria2.js에 위임하고, 이 작업이 저장했다고 알려 준 파일만 센다(동시에 받는 다른 파일과 안 섞이게).
   if (tool === 'aria2') {
-    const startTime = Date.now();
     const r = await require('./aria2').runAria2(url, outDir, {
       connections: opts.connections, referer: opts.referer, userAgent: opts.userAgent,
       cookieFile: opts.cookieFile, rateLimit: opts.rateLimit, signal: opts.signal,
     }, onEvent);
     const canceled = !!(opts.signal && opts.signal.aborted) || !!r.canceled;
-    const acc = { count: 0, bytes: 0, thumb: null, any: null, video: null };
-    // ponytail: 이어받기(--continue)로 새 파일이 안 생기면 count 0일 수 있음. 새 다운로드는 정상 집계.
-    if (r.ok) scanNew(outDir, startTime - 2000, acc);
-    if (!acc.thumb && acc.video) acc.thumb = await extractThumb(acc.video);
-    return { ok: r.ok, tool: 'aria2', code: r.code, canceled,
-      count: acc.count, bytes: acc.bytes, thumb: acc.thumb, file: acc.any, error: r.error };
+    const files = r.files || [];
+    let bytes = 0; for (const f of files) { try { bytes += fs.statSync(f).size; } catch {} }
+    const video = files.find(f => VID_RE.test(f));
+    const thumb = files.find(f => IMG_RE.test(f)) || (video ? await extractThumb(video) : null);
+    return { ok: r.ok, tool: 'aria2', code: r.code, canceled, count: files.length, bytes, thumb, file: files[0] || null,
+      error: r.needsLogin ? LOGIN_HINT : r.error, ...(r.needsLogin ? { needsLogin: true } : {}) };
   }
 
   let run, args;
@@ -441,9 +444,7 @@ async function runTool(tool, url, outDir, opts, onEvent) {
   const startTime = Date.now();
 
   return new Promise((resolve) => {
-    const child = spawn(run.cmd, [...run.pre, ...args], {
-      windowsHide: true, signal: opts.signal, env: { ...process.env, ...TOOL_ENV },
-    });
+    const child = proc.run(run.cmd, [...run.pre, ...args], { signal: opts.signal, env: { ...process.env, ...TOOL_ENV } });
     const jobFiles = []; let newCount = 0; // 이 작업의 출력에서 직접 모은 파일 목록
     const info = { noModule: false, unsupported: false, needsLogin: false, lastError: null };
     const handleLine = (line, isErr) => {
@@ -485,7 +486,7 @@ async function runTool(tool, url, outDir, opts, onEvent) {
     child.stdout.on('data', b => outReader.push(b));
     child.stderr.on('data', b => errReader.push(b));
     child.on('error', (e) => {
-      // AbortError 직후 close가 오므로, 이미 받은 파일의 집계는 close에서 끝낸다.
+      // 취소한 작업에서 이미 받은 파일의 집계는 close에서 끝낸다.
       if (opts.signal && opts.signal.aborted) return;
       onEvent({ type: 'error', line: String(e) });
       resolve({ ok: false, tool, code: -1, count: 0, bytes: 0, thumb: null, file: null, error: String(e) });
@@ -547,11 +548,12 @@ function probeFormats(url, opts) {
   return new Promise((resolve) => {
     // 바이트로 모았다가 끝에서 한 번에 읽는다 — 조각 경계에서 한글 제목이 깨져 JSON 파싱이 실패하던 문제 방지
     const outChunks = [], errChunks = [];
-    const child = spawn(run.cmd, [...run.pre, ...args], { windowsHide: true, signal, env: { ...process.env, ...TOOL_ENV } });
+    const child = proc.run(run.cmd, [...run.pre, ...args], { signal, env: { ...process.env, ...TOOL_ENV } });
     child.stdout.on('data', d => outChunks.push(d));
     child.stderr.on('data', d => errChunks.push(d));
-    child.on('error', (e) => resolve({ ok: false, error: e.name === 'AbortError' ? '시간 초과' : String(e) }));
+    child.on('error', (e) => resolve({ ok: false, error: String(e) }));
     child.on('close', (code) => {
+      if (signal.aborted) { resolve({ ok: false, error: '시간 초과' }); return; }
       const out = decodeLine(Buffer.concat(outChunks));
       const err = decodeLine(Buffer.concat(errChunks));
       if (code !== 0) { resolve({ ok: false, error: isYouTubeUrl(url) && YOUTUBE_RUNTIME_RE.test(err) ? YOUTUBE_RUNTIME_HINT : (err.trim().split(/\r?\n/).pop() || ('yt-dlp 오류 ' + code)) }); return; }
@@ -559,7 +561,7 @@ function probeFormats(url, opts) {
       const video = [], audio = [];
       for (const f of (d.formats || [])) {
         const kind = classifyFmt(f);
-        if (!kind) continue;
+        if (!kind || !/^[\w\-.:=]{1,80}$/.test(String(f.format_id))) continue; // 확장이 되돌려 보낼 수 없는 이름(공백·괄호)은 목록에서 뺀다
         const item = { id: f.format_id, ext: f.ext, size: f.filesize || f.filesize_approx || null,
           approx: !f.filesize && !!f.filesize_approx, fps: f.fps || null, height: f.height || null,
           tbr: f.tbr || null, abr: f.abr || null, both: kind === 'both' };

@@ -33,7 +33,7 @@ test('[연결하기] → 받냥이에서 [예] → 토큰을 받는다', async (
     const r = await req(port, { headers: { origin: EXT } });
     assert.strictEqual(r.status, 200);
     assert.deepStrictEqual(r.json, { ok: true, token: 'SECRET' });
-    assert.deepStrictEqual(asked, [{ extensionId: 'hcaehgnpahddjceeamipjimeokagpgno', origin: EXT }]);
+    assert.deepStrictEqual(asked.map(({ signal, ...a }) => a), [{ extensionId: 'hcaehgnpahddjceeamipjimeokagpgno', origin: EXT }]);
   } finally { server.close(); }
 });
 
