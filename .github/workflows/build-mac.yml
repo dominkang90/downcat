@@ -33,3 +33,21 @@ jobs:
             dist/*.dmg
             dist/*.zip
           if-no-files-found: error
+  check:                   # 파일이 만들어져도 안 켜질 수 있어서, 칩마다 실제로 켜 본다
+    needs: mac
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-latest, arch: arm64 }
+          - { os: macos-26-intel, arch: x64 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: DownCat-mac
+          path: dist
+      - name: 앱 켜 보기
+        run: bash build/check-mac-app.sh dist/*-mac-${{ matrix.arch }}.dmg

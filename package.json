@@ -6,14 +6,14 @@
   "scripts": {
     "start": "electron .",
     "dl": "node engine.js",
-    "test": "node --test test_aria2.js test_bridge.js test_engine.js test/engine-cases.test.js test/encoding-real.test.js test/tools.test.js test/bridge-pair.test.js test/threads.test.js test/threads-browser.test.js test/runtime-guard.test.js test/profile.test.js test/profile-ui.test.js test/profile-browser.test.js test/share.test.js test/content.test.js test/content-ui.test.js test/x.test.js test/x-browser.test.js test/telegram.test.js test/telegram-browser.test.js test/youtube-engine.test.js test/youtube-tools.test.js test/update-import.test.js test/extension-shared.test.js test/redesign.test.js test/checkup-0.6.0.test.js test/link-preview.test.js test/keep-records.test.js test/recheck-0.8.2.test.js test/remaining-0.8.2.test.js",
+    "test": "node --test test_aria2.js test_bridge.js test_engine.js test/engine-cases.test.js test/encoding-real.test.js test/tools.test.js test/bridge-pair.test.js test/threads.test.js test/threads-browser.test.js test/runtime-guard.test.js test/profile.test.js test/profile-ui.test.js test/profile-browser.test.js test/share.test.js test/content.test.js test/content-ui.test.js test/x.test.js test/x-browser.test.js test/telegram.test.js test/telegram-browser.test.js test/youtube-engine.test.js test/youtube-tools.test.js test/update-import.test.js test/extension-shared.test.js test/redesign.test.js test/checkup-0.6.0.test.js test/link-preview.test.js test/keep-records.test.js test/recheck-0.8.2.test.js test/remaining-0.8.2.test.js test/mac-build.test.js",
     "dist": "electron-builder --win nsis --x64 --publish never",
     "dist:app": "electron-builder --win nsis --x64 --publish never",
     "test:threads": "node --test test/threads.test.js test/threads-browser.test.js test/runtime-guard.test.js test/profile.test.js test/profile-ui.test.js test/profile-browser.test.js test/share.test.js test/content.test.js test/content-ui.test.js",
     "test:x": "node --test test/x.test.js test/x-browser.test.js",
     "test:telegram": "node --test test/telegram.test.js test/telegram-browser.test.js",
     "test:youtube": "node --test test/youtube-engine.test.js test/youtube-tools.test.js",
-    "dist:mac": "electron-builder --mac --arm64 --publish never && electron-builder --mac --x64 --publish never"
+    "dist:mac": "electron-builder --mac --arm64 --publish never -c.productName=DownCat && electron-builder --mac --x64 --publish never -c.productName=DownCat"
   },
   "devDependencies": {
     "electron": "44.13.3",
@@ -94,7 +94,10 @@
       "identity": null,
       "hardenedRuntime": false,
       "artifactName": "DownCat-${version}-mac-${arch}.${ext}",
-      "darkModeSupport": true
+      "darkModeSupport": true,
+      "extendInfo": {
+        "LSHasLocalizedDisplayName": true
+      }
     },
     "dmg": {
       "title": "DownCat ${version}",
