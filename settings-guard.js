@@ -7,6 +7,7 @@ const ONE_OF = {
   threadsProfileLimit: [0, 20, 50, 100],
   parallel: [1, 2, 3, 5],
   rateLimit: ['', '1M', '2M', '5M', '10M'],
+  theme: ['system', 'light', 'dark'],
 };
 for (const k of ['stories', 'autoClip', 'autoRemove', 'alwaysOnTop', 'notify', 'hoverPlay']) ONE_OF[k] = [true, false];
 

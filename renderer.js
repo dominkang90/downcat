@@ -91,6 +91,8 @@ function showTab(which) {
 $('tab-dl').onclick = () => showTab('dl');
 $('tab-gallery').onclick = () => showTab('gallery');
 $('refresh').onclick = renderGallery;
+// 지금 보이는 색의 반대로 바꾼다. 컴퓨터 설정 따라가기로 돌아가는 것은 설정 창에서 고른다.
+$('theme').onclick = () => window.api.setSettings({ theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'light' : 'dark' });
 
 // 본문 열기는 클릭할 때 실행한다. 누락되거나 실패한 브리지 호출은 안내한다.
 async function openPostText(filePath) {
@@ -127,6 +129,35 @@ function buildAlbums(items) {
     bar.appendChild(b);
   }
 }
+// 화면에 들어온 타일만 그림을 부른다. 영상이 수백 개여도 한꺼번에 만들지 않는다.
+let tilePreview = null;
+function watchTiles() {
+  tilePreview?.disconnect();
+  tilePreview = typeof IntersectionObserver !== 'function' ? null : new IntersectionObserver((entries, seen) => {
+    for (const en of entries) if (en.isIntersecting) { seen.unobserve(en.target); fillTile(en.target); }
+  }, { rootMargin: '200px' });
+}
+async function fillTile(tile) {
+  let r = null;
+  try { r = await window.api.galleryPreview(tile.dataset.path); } catch {}
+  const box = tile.querySelector('.vthumb');
+  if (!r || !box) return; // 못 만들면 원래 아이콘을 그대로 둔다
+  if (r.text && r.text.trim()) { box.textContent = r.text.trim(); box.classList.add('text'); return; }
+  if (!r.thumb) return;
+  const img = document.createElement('img');
+  img.alt = ''; img.dataset.on = 'img';
+  img.onload = () => { box.className = 'kind'; };
+  img.src = toFileUrl(r.thumb);
+  tile.prepend(img);
+}
+// 그림 없이 저장된 예전 기록에도 영상 한 장면을 붙인다. 하나씩 천천히 만들고, 한 번 만든 것은 다시 쓴다.
+async function fillOldThumbs() {
+  if (typeof window.api.galleryPreview !== 'function') return;
+  for (const t of taskList.filter(t => !t.thumb && !t.deletedAt && /\.(mp4|webm|mkv|mov|avi|m4v)$/i.test(t.file || ''))) {
+    const r = await window.api.galleryPreview(t.file).catch(() => null);
+    if (r?.thumb && !t.thumb) { t.thumb = r.thumb; render(); }
+  }
+}
 let gallerySeq = 0;
 async function renderGallery() {
   const my = ++gallerySeq;
@@ -136,6 +167,7 @@ async function renderGallery() {
   const items = galleryAlbum == null ? all : all.filter(it => albumOf(it.path) === galleryAlbum);
   $('gallery-count').textContent = `${items.length}개`;
   const grid = $('grid'); grid.innerHTML = '';
+  watchTiles();
   for (const it of items) {
     const tile = document.createElement('div');
     tile.className = 'tile'; tile.title = it.name;
@@ -152,6 +184,7 @@ async function renderGallery() {
       window.api.showItem(it.path);
     };
     grid.appendChild(tile);
+    if (tilePreview && (it.isVideo || it.isText)) { tile.dataset.path = it.path; tilePreview.observe(tile); }
   }
 }
 
@@ -634,6 +667,12 @@ function revisitCheck() {
 
 // ── 새 버전 소식: 업데이트하면 한 번 알려 주고, 위쪽 버전 글자를 누르면 언제든 다시 본다 ──
 const NEWS = [
+  { v: '0.8.4', items: [
+    '유튜브가 받기를 막으면 다른 방법으로 알아서 다시 받아요',
+    '모음에서 영상 장면과 본문 앞부분이 미리 보여요',
+    'Threads·X·텔레그램 영상 카드에도 썸네일이 붙어요',
+    '다크모드: 위쪽 달 버튼이나 설정의 [화면 색]에서 바꿔요',
+  ] },
   { v: '0.8.3', items: [
     '새로 바뀐 X 화면에서도 로그인 없이 공개 글을 받아요',
     'Threads 프로필 받기가 멈추던 문제를 고쳤어요',
@@ -1178,6 +1217,7 @@ async function restoreTasks() {
     if (seen.has(r.id)) continue; seen.add(r.id);
     taskList.push({ ...r, _seq: -(seq++) }); // 저장 파일은 최신부터라 음수로 내려가야 '최신순'이 맞음 (새 작업은 양수라 항상 위)
   }
+  fillOldThumbs();
   // 다 받기 전에 앱이 꺼진 작업을 이어서 받는다. 먼저 넣은 것부터(기록은 최신이 위라 거꾸로).
   const left = taskList.filter(t => seen.has(t.id) && isActive(t) && !t.deletedAt && !queue.includes(t) && t._seq < 0).reverse();
   for (const t of left) t.status = 'queued';
