@@ -22,7 +22,7 @@ function put(tasks, list, now = new Date().toISOString()) {
   const fresh = [];
   for (const x of Array.isArray(list) ? list : []) {
     if (!x || typeof x.id !== 'string' || !/^[\w-]{1,64}$/.test(x.id)) continue;
-    if (!['queued', 'canceled', 'fail'].includes(x.status)) continue;
+    if (!['queued', 'canceled', 'paused', 'fail'].includes(x.status)) continue;
     const cur = byId.get(x.id);
     const extra = safeExtra(x.extra);
     if (cur) {

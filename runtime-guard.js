@@ -12,6 +12,8 @@
   "showItem",
   "openPostText",
   "cancelJob",
+  "pauseJob",
+  "openFolder",
   "setTaskLabel",
   "setTaskNote",
   "removeTask",

@@ -12,7 +12,7 @@ const fmtSize = (b) => !b ? '' : b > 1e9 ? (b / 1e9).toFixed(1) + ' GB' : b > 1e
 const siteOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
 const toFileUrl = (p) => encodeURI('file:///' + p.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/&/g, '%26'); // #·&는 encodeURI가 안 바꿔서 직접
 const IMG_RE = /\.(jpe?g|png|webp|gif|bmp|avif)$/i;
-const STATUS_TEXT = { downloading: '받는 중…', queued: '대기 중', done: '완료', partial: '일부 받음', fail: '실패', canceled: '취소됨', saved: '담아 둠' };
+const STATUS_TEXT = { downloading: '받는 중…', queued: '대기 중', done: '완료', partial: '일부 받음', fail: '실패', canceled: '취소됨', paused: '멈춤', saved: '담아 둠' };
 const VID_RE = /\.(mp4|webm|mov|m4v|mkv)$/i;
 // 작은 창으로 볼 수 있는가: 받은 영상 파일이 있거나, 공식 퍼 가기 플레이어가 있는 링크(YouTube·TikTok·Vimeo·영상 파일 주소)
 const canPlay = (t) => !!((t.file && VID_RE.test(t.file)) || (window.VideoSource && (VideoSource.videoSource(t.playUrl) || VideoSource.videoSource(t.url))));
@@ -32,6 +32,7 @@ const ICON = {
   text: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M5 5.5h10M5 9h10M5 12.5h6"/></svg>',
   check: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m4.5 10.5 3.5 3.5 7.5-8"/></svg>',
   note: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12.8 3.8 16.2 7.2 7.6 15.8H4.2v-3.4z"/><path d="m10.9 5.7 3.4 3.4"/></svg>',
+  pause: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M7.2 5v10M12.8 5v10"/></svg>',
   undo: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 4.5 4 8l3.5 3.5"/><path d="M4.5 8h7a4 4 0 0 1 0 8H9"/></svg>',
 };
 // 카드 제목: 담을 때 읽어 온 페이지 제목 → 받은 파일 이름(확장자 뺀) → 주소 순으로 보여 준다.
@@ -220,12 +221,13 @@ document.addEventListener('load', (e) => {
   if (i && i.dataset && i.dataset.on === 'icon') i.parentNode.classList.add('hasfav');
 }, true);
 function thumbHtml(t) {
+  const live = isLive(t) && (HTTPS_IMG.test(t._item?.thumb || '') ? t._item.thumb : t._last && IMG_RE.test(t._last) ? toFileUrl(t._last) : null); // 받는 동안엔 지금 받는 것의 그림
   const V = window.VideoSource;
   const vs = V && (V.videoSource(t.playUrl) || V.videoSource(t.url));
   // 옛 기록에 영상 경로가 thumb으로 들어간 경우가 있어 이미지 파일일 때만 <img>로
-  const src = t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb)
+  const src = live || (t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb)
     : HTTPS_IMG.test(t.thumbUrl || '') ? t.thumbUrl
-    : vs && HTTPS_IMG.test(vs.thumb || '') ? vs.thumb : null;
+    : vs && HTTPS_IMG.test(vs.thumb || '') ? vs.thumb : null);
   if (src) return monogram(t) + `<img src="${src}" referrerpolicy="no-referrer" data-on="img" />` + siteIcon(t, true);
   if (t.documentFile) return ICON.text;
   return monogram(t) + siteIcon(t);
@@ -236,6 +238,7 @@ function cardHtml(t) {
     <div class="thumb">${thumb}<span class="play" hidden>${ICON.video}</span></div>
     <div class="info">
       <div class="title"></div>
+      <div class="now" hidden></div>
       <div class="sub">
         <span class="badge">${siteOf(t.url)}</span>
         <span class="statusText"></span>
@@ -256,6 +259,22 @@ function profileCountText(t) {
   if (p.phase === 'downloading' && p.total != null) return `게시물 ${p.current ?? 0}/${p.total}개`;
   return `게시물 ${p.discovered ?? 0}개 확인`;
 }
+// 받는 중이거나 멈춘 카드: 지금 받는 영상의 제목·그림·용량을 보여 준다. 카드를 통째로 다시 그리지 않아 누르던 버튼이 바뀌지 않는다.
+const isLive = (t) => t.status === 'downloading' || t.status === 'paused';
+const inList = (t) => isLive(t) && t._item?.total > 1;
+function paintLive(li, t) {
+  const now = li.querySelector('.now'), it = isLive(t) ? t._item : null;
+  now.textContent = it && it.list && it.title ? it.title : '';
+  now.hidden = !now.textContent;
+  li.querySelector('.cnt').textContent = inList(t) ? '' : fileCountText(t); // 목록은 '2 / 161'이 대신한다
+  li.querySelector('.sz').textContent = t.bytes ? fmtSize(t.bytes) : '';
+}
+function showItem(li, t) { // 다음 영상으로 넘어갔다
+  markText(li.querySelector('.title'), titleOf(t), $('filter')?.value);
+  li.querySelector('.thumb').innerHTML = thumbHtml(t) + `<span class="play" hidden>${ICON.video}</span>`;
+  li.querySelector('.statusText').textContent = progressText(t);
+  paintLive(li, t);
+}
 function fillCard(li, t) { paintCard(li, t); refreshSide(); }
 // 카드 한 장을 그림까지 새로 그린다(제목·썸네일을 새로 알게 됐을 때)
 function redrawCard(t) {
@@ -271,19 +290,19 @@ function paintCard(li, t) {
   const showErr = t.error && (t.status === 'fail' || (t.status === 'partial' && t.needsLogin));
   // 수집 안내와 결과 요약은 HTML이 아닌 글자로 보여 준다. 복원한 기록도 같은 표시를 쓴다.
   const status = t.status === 'downloading' && t._profile?.message
-    ? t._profile.message : (STATUS_TEXT[t.status] || '');
+    ? t._profile.message : t.status === 'downloading' ? progressText(t)
+    : (STATUS_TEXT[t.status] || '') + (inList(t) ? ' · ' + listText(t) : '');
   const summary = ['done', 'partial', 'fail', 'canceled'].includes(t.status) && typeof t.summary === 'string' ? t.summary : '';
   li.querySelector('.statusText').textContent = status + (summary ? ' · ' + summary : '') + (showErr ? ' · ' + t.error : '');
   li.querySelector('.profileCount').textContent = profileCountText(t);
-  li.querySelector('.cnt').textContent = fileCountText(t);
-  li.querySelector('.sz').textContent = t.bytes ? fmtSize(t.bytes) : '';
+  paintLive(li, t);
   const note = li.querySelector('.note');
   if (noteEdit?.t === t) mountNote(note); // 쓰는 중인 메모 칸은 카드를 다시 그려도 그대로 옮겨 단다
   else { note.textContent = t.note || ''; note.hidden = !t.note; }
   const bar = li.querySelector('.bar');
   bar.classList.toggle('indet', t.status === 'downloading' && !t._pct);
   if (t.status === 'done') bar.style.width = '100%';
-  else if (t.status !== 'downloading') bar.style.width = t.count ? '100%' : '0';
+  else if (!isLive(t)) bar.style.width = t.count ? '100%' : '0';
   else bar.style.width = (t._pct || 0) + '%'; // 검색/필터로 다시 그려도 진행바 유지
   // 오른쪽 버튼: 진행중=취소, 끝=폴더/다시받기
   const right = li.querySelector('.right'); right.innerHTML = '';
@@ -312,7 +331,16 @@ function paintCard(li, t) {
     right.appendChild(noteBtn(li, t));
     right.appendChild(mkBtn('trash', '휴지통으로', () => removeCard(t)));
   } else if (t.status === 'downloading') {
-    right.appendChild(mkBtn('x', '취소', () => window.api.cancelJob(t.id)));
+    if (canPause(t)) right.appendChild(mkBtn('pause', '잠시 멈추기', () => window.api.pauseJob(t.id)));
+    right.appendChild(mkBtn('folder', '폴더 열기', () => (t._last ? window.api.showItem(t._last) : window.api.openFolder())));
+    right.appendChild(copyBtn(t));
+    right.appendChild(mkBtn('x', '취소 (받은 파일은 남음)', () => window.api.cancelJob(t.id)));
+  } else if (t.status === 'paused') {
+    right.appendChild(mkBtn('video', '이어 받기', () => startOne(t)));
+    if (t.file) right.appendChild(mkBtn('folder', '폴더 열기', () => window.api.showItem(t.file)));
+    right.appendChild(copyBtn(t));
+    right.appendChild(noteBtn(li, t));
+    right.appendChild(mkBtn('trash', '휴지통으로 (받은 파일은 남음)', () => removeCard(t)));
   } else if (t.status === 'queued') {
     right.appendChild(mkBtn('x', '대기 취소', () => cancelTask(t)));
   } else {
@@ -634,7 +662,7 @@ function showTidy() {
   box.querySelector('.tt').textContent = titleOf(t);
   box.querySelector('.meta').textContent = [siteOf(t.url), STATUS_TEXT[t.status] || '', agoText(t)].filter(Boolean).join(' · ');
   const n = box.querySelector('.note'); n.textContent = t.note || ''; n.hidden = !t.note;
-  $('tidy-get').hidden = !(t.status === 'saved' || t.status === 'canceled' || isNeed(t));
+  $('tidy-get').hidden = !(t.status === 'saved' || t.status === 'canceled' || t.status === 'paused' || isNeed(t));
 }
 function tidyNext() { tidyAt++; showTidy(); }
 function tidyTrash() {
@@ -667,6 +695,12 @@ function revisitCheck() {
 
 // ── 새 버전 소식: 업데이트하면 한 번 알려 주고, 위쪽 버전 글자를 누르면 언제든 다시 본다 ──
 const NEWS = [
+  { v: '0.8.5', items: [
+    '유튜브 긴 영상을 여러 조각으로 나눠 훨씬 빨리 받아요',
+    '받는 중 카드에 채널 이름과 지금 받는 영상, 몇 번째인지, 받은 용량이 보여요',
+    '받다가 잠시 멈추고 나중에 이어 받을 수 있어요',
+    '받는 중에도 폴더를 열고 링크를 복사할 수 있어요',
+  ] },
   { v: '0.8.4', items: [
     '유튜브가 받기를 막으면 다른 방법으로 알아서 다시 받아요',
     '모음에서 영상 장면과 본문 앞부분이 미리 보여요',
@@ -781,19 +815,27 @@ function tweenPct(li, to, extra) {
 // 상태는 목록 위 탭(받는 중·확인 필요…)과 메뉴바 팝업이 보여 준다. 휴지통에 넣은 카드는 어디에도 세지 않는다.
 const isActive = (t) => t.status === 'downloading' || t.status === 'queued';
 const isNeed = (t) => t.status === 'partial' || t.status === 'fail';
+// 이어 받을 수 있는 사이트에만 [잠시 멈추기]를 단다. Threads·X·텔레그램은 처음부터 다시 읽어야 해서 뺐다.
+const canPause = (t) => !/(^|\.)(threads\.(net|com)|x\.com|twitter\.com|t\.me)$/i.test(siteOf(t.url));
+const listText = (t) => `${t._item.group ? t._item.group + ' ' : ''}${t._item.index} / ${t._item.total}`;
+function fmtSpeed(s) { // yt-dlp의 1.60MiB/s를 용량과 같은 단위(MB)로
+  const m = String(s || '').match(/^([\d.]+)\s*([KMG]?)i?B\/s$/i);
+  return m ? fmtSize(m[1] * 1024 ** ' KMG'.indexOf(m[2].toUpperCase() || ' ')) + '/s' : s || '';
+}
 function progressText(t) {
   if (t.status === 'queued') return '대기 중';
   if (t._profile?.message) return t._profile.message;
   if (t._waiting) return '도구 설치를 기다리는 중';
+  if (inList(t)) return [listText(t), t._item.pct ? `이 영상 ${Math.round(t._item.pct)}%` : '', t._speed].filter(Boolean).join(' · ');
   if (t._pct) return `받는 중 ${t._pct}%` + (t._speed ? ' · ' + t._speed : '');
-  return t.count ? `받는 중 · ${t.count}개` : '받는 중';
+  return t.count ? `받는 중 · ${t.count}개` : t._item ? '받는 중' : '읽는 중…';
 }
 // ── 상태 탭: 카드는 목록 한 곳에만 있고, 탭은 무엇을 볼지만 정한다 ──
 const live = () => taskList.filter(t => !t.deletedAt);
 const STABS = [
   { key: 'all', name: '전체', has: () => true },
   { key: 'saved', name: '담아 둠', has: (t) => t.status === 'saved' },
-  { key: 'active', name: '받는 중', has: isActive },
+  { key: 'active', name: '받는 중', has: (t) => isActive(t) || t.status === 'paused' },
   { key: 'need', name: '확인 필요', has: isNeed },
   { key: 'done', name: '받음', has: (t) => t.status === 'done' },
   { key: 'trash', name: '휴지통', has: null }, // 휴지통은 지운 카드만
@@ -864,7 +906,7 @@ function publishState(force) { // 메뉴바 팝업·아이콘이 볼 요약. 자
   lastPublish = now;
   const pick = (t) => ({ id: t.id, url: t.url, title: titleOf(t), site: siteOf(t.url), status: t.status,
     pct: t._pct || 0, text: isActive(t) ? progressText(t) : isNeed(t) ? needText(t) : '', needsLogin: !!t.needsLogin,
-    thumb: t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb) : null, file: t.file || t.documentFile || null,
+    thumb: isLive(t) && HTTPS_IMG.test(t._item?.thumb || '') ? t._item.thumb : t.thumb && IMG_RE.test(t.thumb) ? toFileUrl(t.thumb) : null, file: t.file || t.documentFile || null,
     count: t.count || 0, isText: !!t.documentFile && !t.thumb });
   const weekAgo = now - 7 * 86400000;
   const all = live();
@@ -892,7 +934,7 @@ function drawList() {
   const tab = STABS.find(s => s.key === stab) || STABS[0];
   let list = taskList.filter(t => (tab.has ? !t.deletedAt && tab.has(t) : !!t.deletedAt)
     && (!q || t.url.toLowerCase().includes(q) || titleOf(t).toLowerCase().includes(q) || String(t.note || '').toLowerCase().includes(q)) && (activeLabel == null || t.label === activeLabel));
-  const rank = { downloading: 0, queued: 1, partial: 2, fail: 3, canceled: 4, saved: 5, done: 6 };
+  const rank = { downloading: 0, queued: 1, paused: 1.5, partial: 2, fail: 3, canceled: 4, saved: 5, done: 6 };
   list.sort((a, b) => sort === 'title' ? titleOf(a).localeCompare(titleOf(b), 'ko')
     : sort === 'site' ? siteOf(a.url).localeCompare(siteOf(b.url))
     : sort === 'status' ? (rank[a.status] - rank[b.status])
@@ -956,7 +998,9 @@ function startOne(t) { startMany([t]); } // 새 작업·다시 받기 → 대기
 function startMany(list) { // 여러 개여도 기록은 한 번만 쓴다(하나씩 보내면 개수만큼 기록 파일 전체를 다시 쓴다)
   list = list.filter(t => !isActive(t) && !t.deletedAt);
   if (!list.length) return;
+  const resumed = list.filter(t => t.status === 'paused'); // 멈췄던 것은 줄 맨 앞에서 이어 받는다
   for (const t of list) {
+    if (t.status !== 'paused') t._item = t._last = null;
     t.status = 'queued'; t.count = 0; t.bytes = 0; t._pct = 0;
     // 다시 받기를 시작하면 지난 작업의 안내를 지운다.
     t.summary = ''; t._profile = null; t.error = ''; t.needsLogin = false;
@@ -964,7 +1008,7 @@ function startMany(list) { // 여러 개여도 기록은 한 번만 쓴다(하�
   }
   if (list.length === 1 && els[list[0].id]) fillCard(els[list[0].id], list[0]); else render();
   putTasks(list);
-  queue.push(...list); pump();
+  queue.unshift(...resumed); queue.push(...list.filter(t => !resumed.includes(t))); pump();
 }
 async function runOne(t) {
   t.status = 'downloading';
@@ -973,7 +1017,7 @@ async function runOne(t) {
   const useCookie = $('usecookie').checked;
   const r = await window.api.download(t.id, t.url, t.mode, useCookie, thumbnail, t.extra)
     .catch(() => ({ ok: false, count: 0, bytes: 0 })); // IPC까지 죽어도 카드는 실패로 마감
-  t.status = r.canceled ? 'canceled' : r.ok ? 'done' : (r.count > 0 ? 'partial' : 'fail');
+  t.status = r.canceled ? (r.paused ? 'paused' : 'canceled') : r.ok ? 'done' : (r.count > 0 ? 'partial' : 'fail');
   if (t.status === 'done') t._justDone = true;
   t._waiting = false; t._speed = '';
   t.at = new Date().toISOString(); // 받은 때로 바꾼다(기록 파일과 같게)
@@ -1073,6 +1117,12 @@ $('url').addEventListener('keydown', (e) => {
 });
 
 // 진행률 이벤트(살아있는 작업 카드 갱신)
+// 목록이면 막대는 전체에서 얼마나 왔는지 보여 준다(영상 하나의 %는 글자로)
+function overallPct(t, pct) {
+  if (!inList(t)) return pct;
+  t._item.pct = pct;
+  return Math.round((t._item.index - 1 + pct / 100) / t._item.total * 1000) / 10;
+}
 window.api.onJobEvent((ev) => {
   const li = els[ev.jobId]; const t = taskList.find(x => x.id === ev.jobId);
   if (!t) return;
@@ -1087,19 +1137,31 @@ window.api.onJobEvent((ev) => {
     publishState();
     return;
   }
+  if (ev.type === 'item') {
+    t._waiting = false; t._item = { ...ev, pct: 0 }; t._speed = '';
+    t.title ||= ev.list || ev.title || null; t.thumbUrl ||= ev.thumb || null;
+    publishState();
+    if (li && t.status === 'downloading') showItem(li, t);
+    return;
+  }
   if (ev.type === 'waiting') t._waiting = true;
-  if (ev.type === 'progress') { t._waiting = false; if (ev.percent != null) { t._pct = ev.percent; t._speed = ev.speed || ''; } else if (ev.files != null) t.count = ev.files; }
+  if (ev.type === 'progress') { t._waiting = false;
+    if (ev.bytes) t.bytes = ev.bytes;
+    if (ev.file) t._last = ev.file;
+    if (ev.percent != null) { t._pct = overallPct(t, ev.percent); t._speed = fmtSpeed(ev.speed); } else if (ev.files != null) t.count = ev.files;
+  }
   publishState();
   if (!li) return;
   if (ev.type === 'waiting') { li.querySelector('.statusText').textContent = '도구 설치를 기다리는 중…'; return; }
   if (ev.type === 'progress' && ev.percent != null) {
-    t._pct = ev.percent; li.querySelector('.bar').classList.remove('indet');
-    li.querySelector('.bar').style.width = ev.percent + '%';
-    const extra = [ev.speed, ev.eta && '남은 ' + ev.eta].filter(Boolean).join(' · ');
-    tweenPct(li, ev.percent, extra);
+    li.querySelector('.bar').classList.remove('indet');
+    li.querySelector('.bar').style.width = t._pct + '%';
+    if (inList(t)) li.querySelector('.statusText').textContent = progressText(t);
+    else tweenPct(li, ev.percent, [t._speed, ev.eta && '남은 ' + ev.eta].filter(Boolean).join(' · '));
+    paintLive(li, t);
   } else if (ev.type === 'progress' && ev.files != null) {
-    t.count = ev.files; li.querySelector('.cnt').textContent = fileCountText(t);
-    li.querySelector('.statusText').textContent = `받는 중… ${ev.files}개`;
+    li.querySelector('.statusText').textContent = inList(t) ? progressText(t) : `받는 중… ${ev.files}개`;
+    if (ev.file && !t._item && IMG_RE.test(ev.file)) showItem(li, t); else paintLive(li, t);
   }
 });
 

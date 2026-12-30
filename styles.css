@@ -339,3 +339,14 @@ svg { display: block; flex: none; }
 #runtime-notice p { margin: 4px 0; color: var(--mute); }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ── 받는 중 카드: 지금 받는 영상의 그림·제목을 크게 ── */
+.task .now { margin-top: 1px; color: var(--mute); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task .now[hidden] { display: none; }
+.task.downloading .statusText, .task.downloading .sz { font-variant-numeric: tabular-nums; }
+.view-list .task.downloading, .view-list .task.paused { grid-template-columns: 96px 1fr auto; padding-bottom: 14px; }
+.view-list .task.downloading .thumb, .view-list .task.paused .thumb { width: 96px; height: 54px; }
+.view-list .task.downloading .track, .view-list .task.paused .track { left: 117px; height: 4px; }
+.task.paused .track { background: var(--surface-2); }
+.task.paused:not(.downloading):not(.justdone) .bar { opacity: 1; background: var(--dim); }
+.view-card .task.downloading, .view-card .task.paused { padding-bottom: 14px; }

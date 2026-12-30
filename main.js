@@ -123,7 +123,7 @@ function saveCfg() {
 let mainWin = null;
 const jobs = {}; // jobId -> AbortController (실행 중인 다운로드, 취소용)
 const jobEnds = {}; // jobId -> 끝나면 풀리는 약속(화면을 새로 고쳐 같은 작업이 다시 오면 앞의 것이 끝난 뒤 시작)
-const userCanceled = new Set(); // 사용자가 직접 취소한 작업(앱이 꺼지며 멈춘 것과 구분)
+const userCanceled = new Map(); // 사용자가 직접 취소하거나 멈춘 작업 id -> 'canceled'|'paused'(앱이 꺼지며 멈춘 것과 구분)
 
 // 도구 관리자: yt-dlp·gallery-dl·ffmpeg·aria2 자동 설치/업데이트(해시 확인 후). Windows에서만 켜진다.
 // net.fetch = 크롬과 같은 네트워크(시스템 프록시 설정을 따름).
@@ -413,7 +413,7 @@ function pauseJobs() { // 받던 작업은 '대기'로, 방금 취소한 작업�
   flushResults();
   const ids = Object.keys(jobs), stopped = ids.filter(id => userCanceled.has(id));
   if (!ids.length) return;
-  try { saveJson(TASKS, store.put(store.pause(loadTasks(), ids), stopped.map(id => ({ id, status: 'canceled' })))); }
+  try { saveJson(TASKS, store.put(store.pause(loadTasks(), ids), stopped.map(id => ({ id, status: userCanceled.get(id) })))); }
   catch (e) { log('종료 전 대기 기록 실패', e.message); }
 }
 app.on('before-quit', () => {
@@ -551,8 +551,8 @@ ipcMain.handle('import-old-data', async (e) => {
 });
 
 // 작업 취소
-ipcMain.handle('cancel-job', (e, jobId) => {
-  if (jobs[jobId]) { userCanceled.add(jobId); jobs[jobId].abort(); return true; }
+ipcMain.handle('cancel-job', (e, jobId, pause) => { // pause: 멈춰 두기(이어 받기로 다시 시작). 받던 조각 파일은 어느 쪽이든 남는다
+  if (jobs[jobId]) { userCanceled.set(jobId, pause ? 'paused' : 'canceled'); jobs[jobId].abort(); return true; }
   return false;
 });
 
@@ -866,6 +866,7 @@ const unsaved = new Map(); // 작업 id -> 아직 못 적은 결과
 function applyResult(tasks, record) {
   const prev = tasks.find(t => t.id === record.id);
   // 화면과 같게: 새 정보가 없으면 예전 값을 둔다(다시 받기가 실패해도 썸네일·[폴더 열기]가 사라지지 않게)
+  if (prev) for (const k of ['title', 'thumbUrl']) if (prev[k]) record[k] = prev[k]; // 담을 때 읽은 제목이 먼저
   if (prev) for (const k of ['title', 'thumbUrl', 'playUrl', 'label', 'note', 'thumb', 'file', 'documentFile', 'extra', 'deletedAt']) if (prev[k] != null && record[k] == null) record[k] = prev[k];
   return store.cap([record, ...tasks.filter(t => t.id !== record.id)]); // 다시 받기가 기록을 두 줄로 만들지 않게
 }
@@ -882,7 +883,11 @@ function flushResults() {
   }
 }
 ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, extra }) => {
-  const send = (ev) => { if (!e.sender.isDestroyed()) e.sender.send('job-event', { jobId, ...ev }); }; // 종료 중 창 사라짐 방어
+  const about = {}; // 받기 도구가 알려 준 제목·그림. 끝난 카드에도 채널 이름이 남게 기록에 적는다
+  const send = (ev) => {
+    if (ev.type === 'item') { about.title ||= ev.list || ev.title; if (/^https:\/\/[^\s"<>]+$/.test(ev.thumb || '')) about.thumbUrl ||= ev.thumb; }
+    if (!e.sender.isDestroyed()) e.sender.send('job-event', { jobId, ...ev }); // 종료 중 창 사라짐 방어
+  };
   if (jobs[jobId]) { jobs[jobId].abort(); await jobEnds[jobId]; } // 화면을 새로 고쳐 같은 작업이 다시 왔다: 두 번 받지 않게 앞의 것을 멈춘다
   const ac = new AbortController();
   jobs[jobId] = ac; unsaved.delete(jobId);
@@ -921,6 +926,7 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
       referer: extra && extra.referer,   // 브리지(확장)가 준 referer — 엔진이 이미 지원
       userAgent: extra && extra.userAgent, // 확장이 준 브라우저 UA
       format: extra && extra.format,     // 확장 패널에서 고른 특정 화질(yt-dlp -f)
+      connections: Math.max(2, Math.ceil(8 / (settings.parallel || 1))), // 여러 작업을 함께 받아도 연결이 너무 늘지 않게 나눈다
       thumbnail, ytHeight: settings.ytHeight, stories: settings.stories, rateLimit: settings.rateLimit,
       threadsProfileLimit: settings.threadsProfileLimit ?? 50,
       signal: ac.signal,
@@ -933,19 +939,20 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
   // Threads·X·텔레그램은 카드 그림을 만들지 않는다. 영상을 받았으면 한 장면을 뽑아 붙인다
   if (!result.thumb && VID_EXT.test(result.file || '') && !quitting) result.thumb = await engine.galleryThumb(result.file);
   delete jobs[jobId]; delete jobEnds[jobId];
-  const byUser = userCanceled.delete(jobId);
+  const byUser = userCanceled.get(jobId); userCanceled.delete(jobId);
   // 앱을 끄거나 업데이트하느라 멈춘 작업: 종료할 때 적은 '대기' 기록을 그대로 둬야 다시 켰을 때 이어서 받는다
   if (quitting && !byUser && !result.ok) { ended(); return result; }
 
-  const status = result.canceled ? 'canceled' : result.ok ? 'done' : (result.count > 0 ? 'partial' : 'fail');
-  const record = { id: jobId, url, mode, tool: result.tool, status,
+  const status = result.canceled ? (byUser || 'canceled') : result.ok ? 'done' : (result.count > 0 ? 'partial' : 'fail');
+  if (result.canceled) result.paused = status === 'paused';
+  const record = { id: jobId, url, mode, title: about.title, thumbUrl: about.thumbUrl, tool: result.tool, status,
     count: result.count, bytes: result.bytes, thumb: result.thumb, file: result.file,
     documentFile: result.documentFile, textCount: result.textCount, mediaCount: result.mediaCount,
     error: result.error, needsLogin: !!result.needsLogin, summary: result.summary, reportFile: result.reportFile, at: new Date().toISOString() };
   unsaved.set(jobId, record); flushResults(); // 못 적어도 받은 결과는 그대로 알린다(다 받은 작업이 '실패' 카드가 되지 않게)
   ended();
 
-  if (settings.notify && status !== 'canceled' && Notification.isSupported()) {
+  if (settings.notify && status !== 'canceled' && status !== 'paused' && Notification.isSupported()) {
     new Notification({ title: status === 'done' ? '다운로드 완료' : '다운로드 끝(일부/실패)',
       body: url }).show();
   }

@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('api', {
   download: (jobId, url, mode, useCookie, thumbnail, extra) => ipcRenderer.invoke('download', { jobId, url, mode, useCookie, thumbnail, extra }),
   expandListing: (url) => ipcRenderer.invoke('expand-listing', url),
   cancelJob: (jobId) => ipcRenderer.invoke('cancel-job', jobId),
+  pauseJob: (jobId) => ipcRenderer.invoke('cancel-job', jobId, true),
   putTasks: (list) => ipcRenderer.invoke('put-tasks', list),
   getTasks: () => ipcRenderer.invoke('get-tasks'),
   setTaskLabel: (id, label) => ipcRenderer.invoke('set-task-label', id, label),
