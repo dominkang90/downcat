@@ -8,6 +8,7 @@
   "openLogin",
   "setSettings",
   "listGallery",
+  "galleryPreview",
   "showItem",
   "openPostText",
   "cancelJob",

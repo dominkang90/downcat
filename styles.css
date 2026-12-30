@@ -327,6 +327,7 @@ svg { display: block; flex: none; }
 .tile:hover img { transform: scale(1.03); }
 .tile .vthumb { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); font-weight: 700; }
 .tile .vthumb svg { width: 26px; height: 26px; }
+.tile .vthumb.text { display: block; padding: 12px; overflow: hidden; font-size: 11.5px; line-height: 1.5; font-weight: 400; color: var(--mute); white-space: pre-line; overflow-wrap: anywhere; }
 .tile .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 18px 8px 6px; font-size: 11px; color: #fff; background: linear-gradient(transparent, rgba(0,0,0,.6)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0; transition: opacity .15s; }
 .tile:hover .cap { opacity: 1; }
 .tile .kind { position: absolute; right: 6px; bottom: 6px; width: 22px; height: 22px; border-radius: 11px; background: rgba(0,0,0,.55); color: #fff; display: grid; place-items: center; }

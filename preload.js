@@ -21,6 +21,7 @@ contextBridge.exposeInMainWorld('api', {
   getCookieFile: () => ipcRenderer.invoke('get-cookie-file'),
   openLogin: (startUrl) => ipcRenderer.invoke('open-login', startUrl),
   listGallery: () => ipcRenderer.invoke('list-gallery'),
+  galleryPreview: (p) => ipcRenderer.invoke('gallery-preview', p),
   showItem: (p) => ipcRenderer.invoke('open-path', p),
   saveLink: (id, url) => ipcRenderer.invoke('save-link', { id, url }),
   openPip: (items, index) => ipcRenderer.invoke('open-pip', { items, index }),

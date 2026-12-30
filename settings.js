@@ -4,6 +4,7 @@ const $ = (id) => document.getElementById(id);
 (async () => {
   const s = await window.api.getSettings();
   $('outdir').textContent = s.outDir;
+  $('theme').value = s.theme || 'system';
   $('ytHeight').value = String(s.ytHeight || 0);
   $('stories').checked = !!s.stories;
   // 0은 전체 수집이므로, 값이 없을 때만 기본 50개를 쓴다.
@@ -19,6 +20,7 @@ const $ = (id) => document.getElementById(id);
 
 // 값 바뀌면 바로 저장
 const save = (patch) => window.api.setSettings(patch);
+$('theme').onchange = () => save({ theme: $('theme').value });
 $('ytHeight').onchange = () => save({ ytHeight: Number($('ytHeight').value) });
 $('stories').onchange = () => save({ stories: $('stories').checked });
 $('threadsProfileLimit').onchange = () => save({ threadsProfileLimit: Number($('threadsProfileLimit').value) });

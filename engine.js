@@ -178,7 +178,9 @@ function ytdlpArgs(url, outDir, o) {
   ];
   const h = o.ytHeight ? `[height<=${o.ytHeight}]` : '';
   if (o.format) args.push('-f', o.format);              // 확장에서 고른 특정 포맷(화질) 우선
+  else if (o.ytHls && ff !== null) args.push('-f', `bv*${h}[protocol^=m3u8]+ba[protocol^=m3u8]/b${h}[protocol^=m3u8]`);
   else if (ff !== null) args.push('-f', `bv*${h}+ba/b${h}/b`); else args.push('-f', `b${h}/b`);
+  if (o.ytClient) args.push('--extractor-args', 'youtube:player_client=' + o.ytClient);
   if (ff) args.push('--ffmpeg-location', ff);
   if (o.thumbnail) args.push('--write-thumbnail');
   if (o.polite) args.push(
@@ -239,19 +241,43 @@ let THUMBS_DIR = path.join(__dirname, 'thumbs');
 function setThumbsDir(dir) { THUMBS_DIR = dir; }
 // 미리보기 그림은 덤이다. ffmpeg가 깨졌거나 막혀 있어도(실행하는 순간 예외) 받기는 끝나야 한다.
 async function extractThumb(video) { try { return await makeThumb(video); } catch { return null; } }
-function makeThumb(video) {
+// 전체 경로 해시를 붙여 다른 폴더의 같은 파일명끼리 안 겹치게
+function thumbPath(video, tag = '') {
+  const hash = require('crypto').createHash('md5').update(video).digest('hex').slice(0, 8);
+  return path.join(THUMBS_DIR, path.basename(video).replace(/\.[^.]+$/, '') + '-' + hash + tag + '.jpg');
+}
+function makeThumb(video, width = 128, tag = '') {
   const ffDir = findFfmpeg();
   if (ffDir === null) return Promise.resolve(null); // ffmpeg 없으면 아이콘으로 표시
   const ffmpeg = ffDir ? (binFile('ffmpeg') || path.join(ffDir, 'ffmpeg')) : 'ffmpeg'; // Windows: ffmpeg.exe, 맥: ffmpeg
   fs.mkdirSync(THUMBS_DIR, { recursive: true });
-  // 전체 경로 해시를 붙여 다른 폴더의 같은 파일명끼리 안 겹치게
-  const hash = require('crypto').createHash('md5').update(video).digest('hex').slice(0, 8);
-  const out = path.join(THUMBS_DIR, path.basename(video).replace(/\.[^.]+$/, '') + '-' + hash + '.jpg');
+  const out = thumbPath(video, tag);
   return new Promise((res) => {
     const { execFile } = require('child_process');
-    execFile(ffmpeg, ['-y', '-ss', '1', '-i', video, '-frames:v', '1', '-vf', 'scale=128:-2', out],
+    execFile(ffmpeg, ['-y', '-ss', '1', '-i', video, '-frames:v', '1', '-vf', `scale=${width}:-2`, out],
       { windowsHide: true, timeout: 20000 }, (err) => res(!err && fs.existsSync(out) ? out : null)); // 깨진 파일에서 멈추면 20초 뒤 포기
   });
+}
+
+// 모음 타일용 그림. 카드 그림(128px)은 타일에 깔면 흐려서 크게 따로 만들고, 한 번 만든 것은 다시 쓴다.
+// 이름에 수정 시각을 넣어 같은 이름으로 다시 받은 영상에 옛 그림이 붙지 않게 한다.
+const galleryThumbJobs = new Map();
+let galleryThumbRunning = 0; const galleryThumbQueue = [];
+function galleryThumb(video) {
+  let tag;
+  try { tag = '-g' + Math.round(fs.statSync(video).mtimeMs).toString(36); } catch { return Promise.resolve(null); }
+  const key = video + tag;
+  if (galleryThumbJobs.has(key)) return galleryThumbJobs.get(key);
+  const job = (async () => {
+    const made = thumbPath(video, tag);
+    try { if (fs.statSync(made).size > 0) return made; } catch {}
+    // 스크롤을 빨리 내리면 요청이 몰린다. ffmpeg는 두 개까지만 띄워 받는 속도를 뺏지 않는다.
+    if (galleryThumbRunning >= 2) await new Promise((go) => galleryThumbQueue.push(go)); else galleryThumbRunning++;
+    try { return await makeThumb(video, 360, tag); } catch { return null; }
+    finally { const next = galleryThumbQueue.shift(); if (next) next(); else galleryThumbRunning--; }
+  })().finally(() => galleryThumbJobs.delete(key));
+  galleryThumbJobs.set(key, job);
+  return job;
 }
 
 // 야스닷컴 계열 CMS: 영상 진짜 주소를 페이지 JS `sourceUrl = "..."` 변수에 숨겨둔다.
@@ -319,6 +345,9 @@ const UNSUPPORTED_RE = /Unsupported URL/i; // yt-dlp: "ERROR: Unsupported URL: .
 // 로그인이 필요해 보이는 오류: 401·403, "Sign in"(유튜브 "Sign in to confirm…"), gallery-dl 인증 오류
 const LOGIN_RE = /HTTP Error 40[13]\b|\b40[13][ :'"]+(?:Unauthorized|Forbidden|Client Error)|\bSign in\b|login required|log in to|requires? (?:authentication|login)|AuthRequired|AuthenticationError|AuthorizationError|redirect to login page|accounts\/login|login_required|rate-limit reached or login required/i;
 const ERRORISH_RE = /\bERROR\b|\[error\]|Error:/i;
+// 유튜브의 403은 로그인과 상관없이 파일 서버가 요청을 막은 것이다. 로그인이 필요하면 "Sign in"이라고 따로 말한다.
+const YOUTUBE_BLOCKED_RE = /HTTP Error 403\b/i;
+const YOUTUBE_BLOCKED_HINT = '유튜브가 파일 받기를 잠시 막았어요(403). 로그인 문제는 아니에요. 잠시 뒤 [다시 받기]를 눌러 주세요';
 const LOGIN_HINT = '로그인이 필요해 보여요 — [🔑 로그인]을 눌러 보세요';
 
 // 실패 결과에 사람이 읽을 이유를 붙인다(로그인 안내 > 마지막 오류 줄).
@@ -326,6 +355,7 @@ function explainFailure(result, info) {
   if (result.ok || result.canceled) return result;
   if (info.runtimeFailure) { result.error = YOUTUBE_RUNTIME_HINT; }
   else if (info.needsLogin) { result.needsLogin = true; result.error = LOGIN_HINT; }
+  else if (info.youtubeBlocked) { result.youtubeBlocked = true; result.error = YOUTUBE_BLOCKED_HINT; }
   else if (!result.error && info.lastError) result.error = info.lastError.replace(/^ERROR:\s*/i, '').slice(0, 200);
   return result;
 }
@@ -391,6 +421,16 @@ async function download(url, opts, onEvent) {
   const tool = pickTool(url, mode);
 
   let result = await runTool(tool, url, outDir, opts, onEvent);
+  // 유튜브가 파일을 막으면(403) 같은 화질을 주는 다른 통로로, 그래도 막히면 스트리밍(HLS)으로 받는다.
+  // HLS는 잘 안 막히지만 용량이 몇 배라 마지막에만 쓴다. 목록에서 일부를 받았거나 화질을 골랐으면 쓰지 않는다(중복 파일·다른 화질 방지).
+  for (const retry of [{ ytClient: 'visionos' }, { ytClient: 'visionos', ytHls: true }]) {
+    if (!result.youtubeBlocked || result.ok || result.canceled || opts.signal?.aborted) break;
+    if (retry.ytHls && (result.count || opts.format)) break;
+    onEvent({ type: 'log', line: '유튜브가 파일을 막아서(403) 다른 방법으로 다시 받아요', isErr: false });
+    const next = await runTool(tool, url, outDir, { ...opts, ...retry }, onEvent);
+    if (next.ok || next.canceled || next.needsLogin || next.count > result.count) result = next;
+  }
+  delete result.youtubeBlocked;
   // 자동 분배 보완: yt-dlp가 "지원하지 않는 주소"라고 하면 gallery-dl로 한 번 더 시도한다.
   if (tool === 'ytdlp' && mode === 'auto' && result.unsupported && !result.count && !result.canceled) {
     onEvent({ type: 'log', line: 'yt-dlp가 지원하지 않는 주소라 gallery-dl로 다시 시도해요', isErr: false });
@@ -477,7 +517,8 @@ async function runTool(tool, url, outDir, opts, onEvent) {
       if (UNSUPPORTED_RE.test(line)) info.unsupported = true;
       if (isErr || ERRORISH_RE.test(line)) {
         if (ERRORISH_RE.test(line)) info.lastError = line.trim();
-        if (LOGIN_RE.test(line)) info.needsLogin = true;
+        if (tool === 'ytdlp' && isYouTubeUrl(url) && YOUTUBE_BLOCKED_RE.test(line)) info.youtubeBlocked = true;
+        else if (LOGIN_RE.test(line)) info.needsLogin = true;
       }
       onEvent({ type: 'log', line, isErr });
     };
@@ -582,7 +623,7 @@ function probeFormats(url, opts) {
 
 module.exports = { setTelegramHandler, setXHandler,
   download, pickTool, setThreadsHandler, isDirectFileUrl, isImageHost, expandListing, extractItemLinks, resolveEmbeddedSource,
-  ytdlpArgs, gallerydlArgs, probeFormats, decodeLine, createLineReader, setBinDir, setThumbsDir, LOGIN_HINT,
+  ytdlpArgs, gallerydlArgs, probeFormats, decodeLine, createLineReader, setBinDir, setThumbsDir, galleryThumb, LOGIN_HINT,
   _setToolOverrides, // 테스트 전용
 };
 

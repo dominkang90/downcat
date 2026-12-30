@@ -101,9 +101,18 @@ const DEFAULTS = {
   alwaysOnTop: false,
   notify: true,       // 작업 완료 알림
   hoverPlay: true,    // 썸네일에 마우스를 올리면 소리 없이 미리 재생
+  theme: 'system',    // 화면 색: system=컴퓨터 설정 따라가기, light, dark
 };
 let cfgUnreadable = false;
 let settings = Object.assign({}, DEFAULTS, (() => { try { return loadJson(CONFIG, {}, true); } catch { cfgUnreadable = true; return {}; } })());
+// 화면 색. themeSource를 바꾸면 모든 창의 prefers-color-scheme이 함께 바뀐다. 창을 만들기 전에 정해야 처음에 하얗게 번쩍이지 않는다.
+function applyTheme() { nativeTheme.themeSource = ['light', 'dark'].includes(settings.theme) ? settings.theme : 'system'; }
+applyTheme();
+nativeTheme.on('updated', () => { // 창 바탕색은 만들 때 한 번 정해져서, 바뀌면 직접 다시 칠한다(창 크기를 바꿀 때 가장자리에 보인다)
+  const dark = nativeTheme.shouldUseDarkColors;
+  for (const w of [mainWin, settingsWin]) if (w && !w.isDestroyed()) w.setBackgroundColor(dark ? '#161618' : '#f5f5f7');
+  if (!IS_MAC && popWin && !popWin.isDestroyed()) popWin.setBackgroundColor(dark ? '#1f1f22' : '#ffffff');
+});
 // 브리지 토큰: 설치별 비밀. 첫 실행 때 만들어 config.json에 저장(gitignore됨). 확장 옵션에 붙여넣어 짝을 맞춘다.
 if (!settings.bridgeToken) { settings.bridgeToken = require('crypto').randomBytes(24).toString('hex'); saveCfg(); }
 let bridgeServer = null;
@@ -451,6 +460,7 @@ ipcMain.handle('get-settings', () => settings);
 ipcMain.handle('set-settings', (e, patch) => {
   Object.assign(settings, require('./settings-guard').safePatch(patch, COOKIES_TXT));
   saveCfg();
+  applyTheme();
   if (mainWin && !mainWin.isDestroyed()) mainWin.setAlwaysOnTop(!!settings.alwaysOnTop);
   return settings;
 });
@@ -751,6 +761,25 @@ ipcMain.handle('list-gallery', () => {
   return out.slice(0, 500); // ponytail: 최근 500개면 충분, 넘으면 페이지네이션
 });
 
+// 모음 타일 그림: 영상은 한 장면, 본문은 앞부분 글. 저장 폴더 안의 파일만 읽는다.
+ipcMain.handle('gallery-preview', async (_e, p) => {
+  try {
+    const root = fs.realpathSync(settings.outDir), real = fs.realpathSync(String(p || ''));
+    const rel = path.relative(root, real);
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+    if (VID_EXT.test(real)) { const thumb = await engine.galleryThumb(String(p)); return thumb ? { thumb } : null; }
+    if (postText.POST_TEXT_RE.test(path.basename(real))) {
+      const fd = fs.openSync(real, 'r');
+      try {
+        const buf = Buffer.alloc(1200), n = fs.readSync(fd, buf, 0, buf.length, 0);
+        const all = new TextDecoder('utf-8').decode(buf.subarray(0, n), { stream: true }); // stream: 끝에서 잘린 한글은 버린다
+        return { text: postText.previewText(all) };
+      } finally { fs.closeSync(fd); }
+    }
+  } catch {}
+  return null;
+});
+
 // 범용 로그인: 앱 안 브라우저 창에서 아무 사이트나 로그인하고 창을 닫으면,
 // 그 세션의 쿠키 전체를 Netscape cookies.txt로 저장·적용한다. (크롬 ABE 안 거침)
 function netscapeLine(c) {
@@ -901,6 +930,8 @@ ipcMain.handle('download', async (e, { jobId, url, mode, useCookie, thumbnail, e
   } finally {
     if (jobCookieFile) { try { fs.rmSync(jobCookieFile, { force: true }); } catch {} } // 민감한 쿠키 파일 즉시 삭제
   }
+  // Threads·X·텔레그램은 카드 그림을 만들지 않는다. 영상을 받았으면 한 장면을 뽑아 붙인다
+  if (!result.thumb && VID_EXT.test(result.file || '') && !quitting) result.thumb = await engine.galleryThumb(result.file);
   delete jobs[jobId]; delete jobEnds[jobId];
   const byUser = userCanceled.delete(jobId);
   // 앱을 끄거나 업데이트하느라 멈춘 작업: 종료할 때 적은 '대기' 기록을 그대로 둬야 다시 켰을 때 이어서 받는다
