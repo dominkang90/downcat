@@ -58,7 +58,7 @@ test('empty terminal page is actual full empty, not initial zero shell',async()=
 test('HTTP rate/login/not-found statuses',async()=>{for(const [status,reason] of [[429,'rate-limit'],[401,'login'],[403,'login'],[404,'error']]){const s=setup({status});const r=await s.run(target,opts);assert.equal(r.stopReason,reason);assert.equal(r.complete,false);assert.equal(s.counts.closed,1);}});
 test('pre-abort creates no session/window',async()=>{const ac=new AbortController();ac.abort();const s=setup();const r=await s.run(target,{...opts,signal:ac.signal});assert.equal(r.stopReason,'canceled');assert.equal(s.counts.created,0);assert.equal(s.counts.partition,undefined);});
 test('cancel and timeout race hung navigation with cleanup',async()=>{
-  for(const cancel of [true,false]){const ac=new AbortController();const s=setup({load:()=>new Promise(()=>{})});const p=s.run(target,{...opts,timeoutMs:15,signal:ac.signal});if(cancel)setTimeout(()=>ac.abort(),2);const r=await p;assert.equal(r.stopReason,cancel?'canceled':'timeout');assert.equal(r.complete,false);assert.equal(s.counts.closed,1);assert.equal(s.counts.storage,1);}
+  for(const cancel of [true,false]){const ac=new AbortController();const s=setup({load:()=>new Promise(()=>{})});const p=s.run(target,{...opts,timeoutMs:cancel?5000:15,signal:ac.signal});if(cancel)setTimeout(()=>ac.abort(),2);const r=await p;assert.equal(r.stopReason,cancel?'canceled':'timeout');assert.equal(r.complete,false);assert.equal(s.counts.closed,1);assert.equal(s.counts.storage,1);}
 });
 test('cancel during executeJavaScript and polling; partial URLs survive',async()=>{
   const ac=new AbortController();const s=setup({read:n=>{if(n===2){ac.abort();return new Promise(()=>{});}return {urls:[url(1)]};}});
