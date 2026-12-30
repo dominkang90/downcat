@@ -84,3 +84,10 @@ test('Threads: 사진을 크게 볼 때의 /media 주소도 같은 게시물로 
   assert.equal(parseTargetUrl('https://www.threads.com/@a/post/Dg2lBvCE2wp/media').kind, 'post');
   assert.throws(() => parsePostUrl('https://www.threads.com/@a/post/Dg2lBvCE2wp/other'));
 });
+
+test('멈춰 둔 작업은 앱을 다시 켜도 멈춘 채로 남는다', () => {
+  let tasks = store.put([], [{ id: 'p', url: 'https://www.youtube.com/@cat', status: 'queued' }]);
+  tasks = store.put(store.markDownloading(tasks, { id: 'p' }), [{ id: 'p', status: 'paused' }]);
+  assert.equal(store.recover(tasks).tasks[0].status, 'paused');
+  assert.equal(store.isActive(tasks[0]), false);
+});

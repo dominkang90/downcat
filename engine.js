@@ -165,22 +165,34 @@ function ytdlpArgs(url, outDir, o) {
   const runtimeArgs = youtubeRuntimeArgs(url);
   const ff = findFfmpeg();
   const prefix = o.outputPrefix ? `${o.outputPrefix} ` : '';
+  const youtube = isYouTubeUrl(url);
+  // 유튜브는 연결 하나의 속도가 느려서 영상 하나를 조각내 여러 연결로 받는다. 속도 제한은 연결마다 걸리므로 그때는 하나로 받는다
+  const conns = youtube && !o.rateLimit ? o.connections || 8 : 1;
+  // 받는 중인 파일은 임시 폴더에 둔다. 조각 방식과 한 줄 방식의 .part는 서로 이어 붙이면 영상이 깨져서 폴더도 나눈다
+  const base = youtube ? '' : outDir;
   const args = [
     ...runtimeArgs,
     '--newline',
     '--encoding', 'utf-8', // 한국어 Windows에서 경로가 cp949로 찍히는 문제 방지
-    '--progress-template', 'DLPCT:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s',
+    '--progress-template', 'DLPCT:%(progress._percent_str)s|%(progress._speed_str)s|%(progress._eta_str)s|%(progress.downloaded_bytes)s|%(progress.speed)s|%(info.format_id)s',
+    // 받기 직전에 무엇을 받는지 한 줄로 알려 준다(채널·재생목록이면 몇 번째인지까지)
+    '--print', 'before_dl:DCITEM:%(.{id,title,extractor_key,playlist_index,n_entries,playlist_title,channel,filesize_approx,thumbnail})j',
     // 받은(또는 이미 있던) 파일의 최종 경로를 한 줄씩 찍게 한다 → 집계가 옆 작업과 안 섞임
     '--print', 'after_move:DCFILE:%(filepath)s', '--no-simulate',
     '--progress', // --print는 --quiet를 켜서 진행률 줄(DLPCT)을 끈다. 다시 켠다
-    '-o', path.join(outDir, '%(extractor)s', '%(uploader)s', // 확장에서 화질을 고르면 이름에 화질 번호를 붙인다. 이름이 같으면 yt-dlp가 '이미 받음'으로 보고 다른 화질을 안 받는다
+    ...(youtube ? ['-P', 'home:' + outDir, '-P', 'temp:' + path.join(outDir, '.downcat-part', conns > 1 ? 'yt-multi' : 'yt-single')] : []),
+    '-o', path.join(base, '%(extractor)s', '%(uploader)s', // 확장에서 화질을 고르면 이름에 화질 번호를 붙인다. 이름이 같으면 yt-dlp가 '이미 받음'으로 보고 다른 화질을 안 받는다
       `${prefix}%(title)s [%(id)s]${o.format ? ' %(format_id)s' : ''}.%(ext)s`),
   ];
   const h = o.ytHeight ? `[height<=${o.ytHeight}]` : '';
   if (o.format) args.push('-f', o.format);              // 확장에서 고른 특정 포맷(화질) 우선
   else if (o.ytHls && ff !== null) args.push('-f', `bv*${h}[protocol^=m3u8]+ba[protocol^=m3u8]/b${h}[protocol^=m3u8]`);
   else if (ff !== null) args.push('-f', `bv*${h}+ba/b${h}/b`); else args.push('-f', `b${h}/b`);
-  if (o.ytClient) args.push('--extractor-args', 'youtube:player_client=' + o.ytClient);
+  // 같은 사이트의 --extractor-args를 두 번 쓰면 뒤의 것만 남아서 한 번에 넘긴다
+  const ytArgs = [conns > 1 && !o.ytHls && 'formats=dashy', o.ytClient && 'player_client=' + o.ytClient].filter(Boolean);
+  if (ytArgs.length) args.push('--extractor-args', 'youtube:' + ytArgs.join(';'));
+  if (conns > 1) args.push('-N', String(conns));
+  if (youtube) args.push('--abort-on-unavailable-fragments'); // 기본값은 못 받은 조각을 건너뛰어 중간이 빈 영상을 남긴다
   if (ff) args.push('--ffmpeg-location', ff);
   if (o.thumbnail) args.push('--write-thumbnail');
   if (o.polite) args.push(
@@ -195,6 +207,20 @@ function ytdlpArgs(url, outDir, o) {
   args.push(url);
   return args;
 }
+
+// yt-dlp가 알려 준 영상 정보(DCITEM)를 화면이 쓸 모양으로 바꾼다.
+// 채널 주소는 동영상·쇼츠·라이브를 따로 세므로('… - Videos') 어느 묶음의 몇 번째인지 함께 알린다.
+const CHANNEL_TABS = { Videos: '동영상', Shorts: '쇼츠', Live: '라이브' };
+function itemEvent(d, url) {
+  const youtube = isYouTubeUrl(url);
+  const total = Number(d.n_entries) || 0, name = String(d.playlist_title || '');
+  const tab = youtube && name.match(/ - (Videos|Shorts|Live)$/);
+  const list = !name ? null : tab ? `[채널] ${name.slice(0, tab.index)}` : `[재생목록] ${name}`;
+  // 원본 그림은 1280px라 작은 카드에 과하다. 유튜브는 320px 그림을 쓴다
+  const thumb = youtube && /^[\w-]{11}$/.test(d.id || '') ? `https://i.ytimg.com/vi/${d.id}/mqdefault.jpg` : d.thumbnail || null;
+  return { type: 'item', title: String(d.title || ''), list, group: tab ? CHANNEL_TABS[tab[1]] : '', index: Number(d.playlist_index) || 0, total, thumb };
+}
+const clock = (sec) => { const s = Math.max(0, Math.round(sec)), p = (n) => String(n).padStart(2, '0'); return (s >= 3600 ? Math.floor(s / 3600) + ':' : '') + p(Math.floor(s / 60) % 60) + ':' + p(s % 60); };
 
 // gallery-dl 실행 인자 (bin/gallery-dl.exe 또는 python -m gallery_dl 공용)
 function gallerydlArgs(url, outDir, o) {
@@ -487,18 +513,41 @@ async function runTool(tool, url, outDir, opts, onEvent) {
     const child = proc.run(run.cmd, [...run.pre, ...args], { signal: opts.signal, env: { ...process.env, ...TOOL_ENV } });
     const jobFiles = []; let newCount = 0; // 이 작업의 출력에서 직접 모은 파일 목록
     const info = { noModule: false, unsupported: false, needsLogin: false, lastError: null };
+    // 영상과 소리를 따로 받으면 %가 0→100을 두 번 돈다. 받은 바이트를 더해 영상 하나를 한 번에 센다
+    let size = 0, part = 0, before = 0, stream = '', saved = 0;
+    const addFile = (p) => { try { saved += fs.statSync(p).size; } catch {} part = before = 0; stream = ''; };
     const handleLine = (line, isErr) => {
       if (!line.trim()) return;
-      const m = line.match(/DLPCT:\s*([\d.]+)%\|([^|]*)\|(.*)/); // yt-dlp 진행률|속도|남은시간
+      const d = line.match(/^DCITEM:(\{.*\})\s*$/);
+      if (d) {
+        let o; try { o = JSON.parse(d[1]); } catch { return; }
+        size = Number(o.filesize_approx) || 0; part = before = 0; stream = '';
+        onEvent(itemEvent(o, url));
+        return;
+      }
+      const m = line.match(/DLPCT:\s*([\d.]+)%\|([^|]*)\|([^|]*)(?:\|([^|]*)\|([^|]*)\|(.*))?/); // yt-dlp 진행률|속도|남은시간|받은 바이트|초당 바이트|포맷
       if (m) {
         const clean = (s) => { s = s.trim(); return s && !/unknown|^n\/?a$/i.test(s) ? s : null; };
-        onEvent({ type: 'progress', percent: parseFloat(m[1]), speed: clean(m[2]), eta: clean(m[3]) });
+        const ev = { type: 'progress', percent: parseFloat(m[1]), speed: clean(m[2]), eta: clean(m[3]) };
+        const down = Number(m[4]);
+        if (down > 0) {
+          if (m[6] !== stream) { before += part; stream = m[6]; }
+          part = down;
+          const got = before + part;
+          ev.bytes = saved + got;
+          if (size) {
+            ev.percent = Math.min(100, Math.round(got / size * 1000) / 10);
+            if (Number(m[5]) > 0) ev.eta = clock((size - got) / Number(m[5]));
+          }
+        }
+        onEvent(ev);
         return;
       }
       const f = line.match(/^DCFILE:(.+)$/); // yt-dlp가 알려준 최종 파일 경로 (재다운로드 스킵도 찍힘)
       if (f) {
-        jobFiles.push(f[1].trim());
-        newCount++; onEvent({ type: 'progress', files: newCount });
+        const p = f[1].trim();
+        jobFiles.push(p); addFile(p);
+        newCount++; onEvent({ type: 'progress', files: newCount, file: p, bytes: saved });
         return;
       }
       if (tool === 'gallerydl') {
@@ -507,8 +556,8 @@ async function runTool(tool, url, outDir, opts, onEvent) {
         const skipped = t.startsWith('# ');
         const p = skipped ? t.slice(2).trim() : t;
         if (path.isAbsolute(p) && fs.existsSync(p)) {
-          jobFiles.push(p);
-          if (!skipped) { newCount++; onEvent({ type: 'progress', files: newCount }); }
+          jobFiles.push(p); addFile(p);
+          if (!skipped) { newCount++; onEvent({ type: 'progress', files: newCount, file: p, bytes: saved }); }
           return;
         }
       }

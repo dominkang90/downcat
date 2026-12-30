@@ -111,7 +111,7 @@ function harness(overrides = {}) {
     getSettings: async () => ({ parallel: 1 }), setSettings() {}, getCookieFile: async () => '', getTasks: async () => [],
     toolsStatus: async () => [], onToolsChanged() {}, onJobEvent: f => { cb.job = f; }, onClipboardUrl() {}, onBridgeJob() {},
     download: () => new Promise(() => {}), publishState: s => published.push(s), onPopCommand: f => { cb.pop = f; },
-    cancelJob: id => calls.push(['cancel', id]), trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: ids => calls.push(['remove', ...ids]), ...overrides,
+    cancelJob: id => calls.push(['cancel', id]), pauseJob: id => calls.push(['pause', id]), openFolder: () => calls.push(['folder']), showItem: p => calls.push(['show', p]), trashTask: (id, on) => calls.push(['trash', id, on]), setTaskNote: (id, n) => calls.push(['note', id, n]), removeTask: ids => calls.push(['remove', ...ids]), ...overrides,
   };
   const context = vm.createContext({ window: { api }, document: { getElementById: id => elements.get(id), createElement: t => new Element(t), addEventListener(n, f) { cb['doc:' + n] = f; } },
     URL, console, setTimeout(f, ms) { timers.push([f, ms]); return timers.length; }, localStorage: (() => { const m = new Map(); return { getItem: k => m.has(k) ? m.get(k) : null, setItem: (k, v) => m.set(k, String(v)) }; })(), crypto: { randomUUID: () => 'new' }, alert() {}, confirm: () => false });
@@ -217,7 +217,7 @@ test('움직임 다듬기: 링크 복사는 실제로 복사됐을 때만 바뀌
   // 받는 중 숫자: 타이머가 없는 곳에서는 바로 그 값으로 보인다
   h.evaluate("const t = taskList.find(x => x.id === 's'); t.status = 'downloading'; render()");
   h.cb.job({ jobId: 's', type: 'progress', percent: 40, speed: '1MB/s' });
-  assert.equal(cardOf(h, 'https://www.youtube.com/watch?v=jNQXAC9IVRw').querySelector('.statusText').textContent, '받는 중 40% · 1MB/s');
+  assert.equal(cardOf(h, 'https://www.youtube.com/watch?v=jNQXAC9IVRw').querySelector('.statusText').textContent, '받는 중 40% · 1.0 MB/s');
   // 휴지통 탭은 날아갈 자리를 찾을 수 있게 따로 표시된다
   h.evaluate("removeCard(taskList.find(t => t.id === 'd'))");
   assert.ok(h.elements.get('stabs').children.some(b => b.className.split(' ').includes('k-trash')));
@@ -609,4 +609,42 @@ test('재점검: 카드 그림은 끌리지 않는다', async () => {
   const h = harness(); await settle();
   const drag = (img) => { let stopped = false; h.cb['doc:dragstart']({ target: { closest: s => s === 'img' && img }, preventDefault() { stopped = true; } }); return stopped; };
   assert.deepEqual([drag(true), drag(false)], [true, false]);
+});
+
+test('받는 중 카드: 채널 이름과 지금 받는 영상·순서·속도·용량을 보여 주고, 멈췄다가 이어 받는다', async () => {
+  let finish; const url = 'https://www.youtube.com/@cat';
+  const h = harness({ download: () => new Promise(r => { finish = r; }) });
+  await settle();
+  h.evaluate(`addTasks(['${url}'], 'auto')`); await settle(); await settle();
+  const li = cardOf(h, url), text = (s) => li.querySelector(s).textContent;
+  const id = h.evaluate('taskList[0].id'), press = (name, el = li) => el.querySelector('.right').children.find(b => b.title === name).onclick();
+  assert.equal(text('.statusText'), '읽는 중…');
+  h.cb.job({ jobId: id, type: 'item', title: '첫 영상', list: '[채널] 고양이', group: '동영상', index: 1, total: 4, thumb: 'https://i.ytimg.com/vi/a/mqdefault.jpg' });
+  h.cb.job({ jobId: id, type: 'progress', files: 1, file: 'C:\\d\\1.mp4', bytes: 1e7 });
+  h.cb.job({ jobId: id, type: 'item', title: '둘째 영상', list: '[채널] 고양이', group: '동영상', index: 2, total: 4, thumb: 'https://i.ytimg.com/vi/b/mqdefault.jpg' });
+  h.cb.job({ jobId: id, type: 'progress', percent: 50, speed: '2.00MiB/s', eta: '00:03', bytes: 1.5e7 });
+  assert.equal(text('.title'), '[채널] 고양이');
+  assert.equal(text('.now'), '둘째 영상');
+  assert.equal(text('.statusText'), '동영상 2 / 4 · 이 영상 50% · 2.1 MB/s');
+  assert.equal(text('.sz'), '15.0 MB');
+  assert.equal(text('.cnt'), '');
+  assert.equal(li.querySelector('.bar').style.width, '37.5%'); // 막대는 4개 가운데 1.5개
+  assert.match(li.querySelector('.thumb').innerHTML, /vi\/b\/mqdefault/);
+  press('폴더 열기'); press('잠시 멈추기');
+  assert.deepEqual(h.calls.filter(c => ['show', 'pause'].includes(c[0])), [['show', 'C:\\d\\1.mp4'], ['pause', id]]);
+  finish({ ok: false, canceled: true, paused: true, count: 1, bytes: 1e7, file: 'C:\\d\\1.mp4' }); await settle(); await settle();
+  const paused = cardOf(h, url);
+  assert.equal(paused.querySelector('.statusText').textContent, '멈춤 · 동영상 2 / 4');
+  assert.equal(h.evaluate("tabCount(STABS.find(s => s.key === 'active'))"), 1);
+  press('이어 받기', paused); await settle(); await settle();
+  assert.equal(h.evaluate('taskList[0].status'), 'downloading');
+});
+
+test('받는 중 카드: 처음부터 다시 읽어야 하는 사이트에는 [잠시 멈추기]가 없고, 이상한 그림 주소는 쓰지 않는다', async () => {
+  const h = harness(); await settle();
+  h.evaluate("addTasks(['https://x.com/a/status/1'], 'auto')"); await settle(); await settle();
+  const li = cardOf(h, 'https://x.com/a/status/1');
+  assert.ok(!btnTitles(li).includes('잠시 멈추기'));
+  h.cb.job({ jobId: h.evaluate('taskList[0].id'), type: 'item', title: 'a', index: 0, total: 0, thumb: 'https://a/"onerror="x' });
+  assert.doesNotMatch(li.querySelector('.thumb').innerHTML, /onerror/);
 });

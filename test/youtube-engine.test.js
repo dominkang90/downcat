@@ -16,6 +16,10 @@ function setup({deno=true,mode='ok',controller=null,modes=null}={}){
    if(mode==='partial403'){const file=path.join(out,'영상 0.dat');fs.writeFileSync(file,'x');child.stdout.emit('data',Buffer.from(`DCFILE:${file}\n`));child.stderr.emit('data',Buffer.from('ERROR: unable to download video data: HTTP Error 403: Forbidden\n'));child.emit('close',1);return;}
    if(args.includes('-J')){child.stdout.emit('data',Buffer.from(JSON.stringify({title:'형식 검사',formats:[{format_id:'18',ext:'mp4',vcodec:'h264',acodec:'aac',height:360}]})));child.emit('close',0);return;}
    if(mode==='runtime'){child.stderr.emit('data',Buffer.from('WARNING: No supported JavaScript runtime could be found\nERROR: HTTP Error 403: Forbidden\n'));child.emit('close',1);return;}
+   if(mode==='list'){const file=path.join(out,'a.mp4');const say=t=>child.stdout.emit('data',Buffer.from(t+'\n'));
+    say('DCITEM:'+JSON.stringify({id:'gQglLQirrDI',title:'첫 영상',playlist_index:1,n_entries:161,playlist_title:'고양이 - Videos',filesize_approx:1000,thumbnail:'https://i.ytimg.com/vi/gQglLQirrDI/maxresdefault.jpg'}));
+    say('DLPCT:100.0%|1.00MiB/s|00:00|800|100|137');say('DLPCT: 50.0%|1.00MiB/s|00:01|100|100|140');
+    fs.writeFileSync(file,'x'.repeat(900));say('DCFILE:'+file);child.emit('close',0);return;}
    const count=mode==='empty'?0:mode==='ok'?2:1;
    for(let i=0;i<count;i++){const file=path.join(out,`영상 ${i}.dat`);fs.writeFileSync(file,`verified fixture ${i}`);child.stdout.emit('data',Buffer.from(`DCFILE:${file}\n`));}
    if(mode==='cancel'){controller.abort();child.emit('error',Object.assign(Error('aborted'),{name:'AbortError'}));child.emit('close',null);return;}
@@ -53,3 +57,21 @@ test('끝까지 막히면 로그인 탓을 하지 않는다',async()=>{const {en
 test('진짜 로그인 요구는 그대로 알리고 다시 시도하지 않는다',async()=>{const {engine,out,calls}=setup({mode:'signin'});const r=await engine.download(watch,{outDir:out});assert.equal(r.needsLogin,true);assert.equal(calls.length,1);});
 test('화질을 골랐거나 일부를 받았으면 스트리밍으로 바꾸지 않는다',async()=>{const a=setup({mode:'blocked'});await a.engine.download(watch,{outDir:a.out,format:'137+140'});assert.equal(a.calls.length,2);const b=setup({mode:'partial403'});const r=await b.engine.download(channel,{outDir:b.out});assert.equal(b.calls.length,2);assert.equal(r.count,1);assert(b.calls.every(c=>!has(c,'m3u8')));});
 test('유튜브가 아닌 곳의 403은 예전처럼 로그인 안내',async()=>{const {engine,out,calls}=setup({mode:'blocked'});const r=await engine.download('https://video.example/watch',{outDir:out});assert.equal(r.needsLogin,true);assert.equal(calls.length,1);});
+test('받는 중 정보: 몇 번째 영상인지 알리고, 영상과 소리를 합쳐 %를 한 번만 센다',async()=>{
+ const {engine,out,calls}=setup({mode:'list'}),ev=[];await engine.download(channel,{outDir:out},e=>ev.push(e));
+ assert(calls[0].args.some(a=>a.startsWith('before_dl:DCITEM:')));
+ assert.deepEqual(ev.find(e=>e.type==='item'),{type:'item',title:'첫 영상',list:'[채널] 고양이',group:'동영상',index:1,total:161,thumb:'https://i.ytimg.com/vi/gQglLQirrDI/mqdefault.jpg'});
+ const p=ev.filter(e=>e.type==='progress');
+ assert.deepEqual(p.map(e=>e.percent),[80,90,undefined]);
+ assert.deepEqual(p.map(e=>e.bytes),[800,900,900]);
+ assert.equal(p[0].eta,'00:02');assert.equal(p[2].file,path.join(out,'a.mp4'));
+});
+test('빠르게 받기: 유튜브만 조각내 받고, 속도 제한·다른 통로와 함께 써도 인자가 겹치지 않는다',()=>{
+ const {engine}=setup(),A=(u,o={})=>engine.ytdlpArgs(u,'out',o),val=(a,k)=>a[a.indexOf(k)+1],temp=a=>a.find(x=>x.startsWith('temp:'));
+ const fast=A(channel);assert.equal(val(fast,'-N'),'8');assert.equal(val(fast,'--extractor-args'),'youtube:formats=dashy');assert(fast.includes('--abort-on-unavailable-fragments'));
+ const retry=A(channel,{ytClient:'visionos'});assert.equal(retry.filter(x=>x==='--extractor-args').length,1);assert.equal(val(retry,'--extractor-args'),'youtube:formats=dashy;player_client=visionos');
+ assert.equal(val(A(channel,{ytClient:'visionos',ytHls:true}),'--extractor-args'),'youtube:player_client=visionos');
+ const slow=A(channel,{rateLimit:'1M'});assert(!slow.includes('-N'));assert(!slow.includes('--extractor-args'));
+ assert.notEqual(temp(slow),temp(fast)); // 두 방식의 .part가 섞이면 영상이 깨진다
+ const other=A('https://video.example/watch');assert(!other.includes('-N'));assert(!temp(other));assert(val(other,'-o').startsWith('out'));
+});
